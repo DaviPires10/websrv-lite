@@ -1,75 +1,43 @@
-# ps5-payload-websrv
-This is a simple web server that can be executed on a Playstation 5 that has
-been jailbroken via the [BD-J][bdj] or the [webkit][webkit] entry points.
-It can be used to launch homebrew via the Webkit browser embedded with the PS5,
-or remotely from your PC, phone, etc.
+# ps5-payload-websrv-lite
 
-## Quick-start
-To deploy ps5-payload-websrv, first make sure [ps5-payload-elfldr][elfldr] is
-running, then load the payload as follows:
+A stripped-down build of `ps5-payload-websrv` for [PS5_MihawkOS](https://github.com/mihawk-99/PS5_MihawkOS).
+It keeps only the two services MihawkOS uses and drops the web UI, filesystem
+browser, mDNS discovery, SMB client, title/homebrew launchers, and
+libmicrohttpd.
 
-```console
-john@localhost:~$ export PS5_HOST=ps5
-john@localhost:~$ wget -q -O - https://github.com/ps5-payload-dev/websrv/releases/latest/download/websrv-ps5.elf | nc -q0 $PS5_HOST 9021
-```
+## Endpoints
 
-To interact with ps5-payload-websrv, either install the [Launcher PKG][launcher]
-on your PS5, or point your browser to one of the available services exemplified
-below.
+- `GET /version` - returns `{"tag": "...", "date": "...", "time": "...", "api": 1}`.
+- `POST /elfldr` - starts an ELF payload from a `multipart/form-data` body.
 
-## Available services
-Examples:
-- http://ps5:8080/index.html - Launch Homebrew
-- http://ps5:8080/elfldr - Launch ELF Payloads
-- http://ps5:8080/fs/ - Browser the local filesystem (html)
-- http://ps5:8080/fs/?fmt=json - Browser the local filesystem (json)
-- http://ps5:8080/fs/system_ex/app/NPXS40028/redis.conf - Download a local file
-- http://ps5:8080/mdns - List mDNS services discovered by websrv (json)
-- http://ps5:8080/smb?addr=192.168.1.1 - List shares on a remote SMB host (json)
-- http://ps5:8080/smb/share?addr=192.168.1.1 - List files and folders shared by a remote SMB host (json)
-- http://ps5:8080/smb/share/file?addr=192.168.1.1 - Download a remote SMB file via websrv
+`POST /elfldr` accepts these form fields:
 
-## Installing Homebrew
-The web server will search for homebrew in /data/homebrew, /mnt/usb%d/homebrew, /mnt/ext%d/homebrew,
-and makes a couple of assumtions on the filestructure. More specifically, suppose you have a
-homebrew called MyHomebrew, the loader assumes that the following files exist:
-- /data/homebrew/MyHomebrew/eboot.elf - Payload to run, compiled with [ps5-payload-sdk][sdk].
-- /data/homebrew/MyHomebrew/sce_sys/icon0.png - An icon to be rendered at /index.html.
+- `elf` - the payload bytes.
+- `args` - space-separated arguments, with `\` escaping spaces.
+- `pipe` - `1` streams the payload's stdout/stderr back as a chunked response;
+  `0` (or absent) returns immediately.
+- `env` - optional environment variables.
+- `cwd` - optional working directory (default `/`).
 
-You can also add your own custom UI extensions by specifying a javascript file named:
-- /data/homebrew/MyHomebrew/homebrew.js
-
-This is useful when the payload accepts different command line options, e.g.,
-an emulator that expects arguments for loading roms. For an example on
-available capabillitiles, see:
-- https://github.com/ps5-payload-dev/websrv/tree/master/homebrew/demo
-
-For real-world homebrew, checkout:
-- https://github.com/ps5-payload-dev/websrv/releases
-- https://github.com/cy33hc/ps5-ezremote-client
+The server responds with HTTP 200 after the payload has been launched.
 
 ## Building
-Assuming you have the [packbrew][packbrew] SDK installed on a Debian-flavored
-operating system, the payload can be compiled using the following commands:
+
+With the payload SDK installed:
+
 ```console
-john@localhost:ps5-payload-dev/websrv$ export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
-john@localhost:ps5-payload-dev/websrv$ make
+export PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
+make -f Makefile.ps5
 ```
 
-If you are compiling for Ubuntu 26.04:
+For a host-side build used only for testing:
+
 ```console
-john@localhost:ps5-payload-dev/websrv$ sudo apt install ibmicrohttpd-dev libsmb2-dev libmicrodns-dev
-john@localhost:ps5-payload-dev/websrv$ make -f Makefile.pc
+make -f Makefile.pc
 ```
 
-## Known Issues
-- Homebrew sometimes crashes when there is already a previous homebrew running.
-
-## Reporting Bugs
-If you encounter problems with ps5-payload-websrv, please [file a github issue][issues].
-If you plan on sending pull requests which affect more than a few lines of code,
-please file an issue before you start to work on you changes. This will allow us
-to discuss the solution properly before you commit time and effort.
+The PS5 binary links only `libkernel_sys`; no libmicrohttpd, microdns,
+libsmb2, SceSsl, SceHttp, SceUserService, or SceAppInstUtil dependency remains.
 
 ## License
 ps5-payload-websrv uses [xterm.js][xterm.js] in its web interface, which is licenced 

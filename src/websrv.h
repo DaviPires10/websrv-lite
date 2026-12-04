@@ -16,10 +16,4 @@ along with this program; see the file COPYING. If not, see
 
 #pragma once
 
-#include <microhttpd.h>
-
-enum MHD_Result websrv_queue_response(struct MHD_Connection *conn,
-				      unsigned int status,
-				      struct MHD_Response *resp);
-
 int websrv_listen(unsigned short port);

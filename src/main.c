@@ -14,10 +14,11 @@ You should have received a copy of the GNU General Public License
 along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
-#include <stdio.h>
 #include <signal.h>
+#include <stdio.h>
+#include <unistd.h>
 
-#include "mdns.h"
+#include "version.h"
 #include "websrv.h"
 
 
@@ -25,21 +26,12 @@ int
 main(int argc, char** argv) {
   const uint16_t port = 8080;
 
-  puts(".-------------------------------------------------------------------.");
-  puts("|                   _                                       _    __ |");
-  puts("|__      __   ___  | |__    ___   _ __  __   __       ___  | |  / _||");
-  puts("|\\ \\ /\\ / /  / _ \\ | '_ \\  / __| | '__| \\ \\ / /      / _ \\ | | | |_ |");
-  puts("| \\ V  V /  |  __/ | |_) | \\__ \\ | |     \\ V /   _  |  __/ | | |  _||");
-  puts("|  \\_/\\_/    \\___| |_.__/  |___/ |_|      \\_/   (_)  \\___| |_| |_|  |");
-  puts("|                                                                   |");
-  printf("| %-30s   Copyright (C) 2025 John Törnblom |\n", VERSION_TAG);
-  puts("'-------------------------------------------------------------------'");
-
   signal(SIGPIPE, SIG_IGN);
   signal(SIGCHLD, SIG_IGN);
 
+  printf("websrv-lite %s\n", TOSTRING(VERSION_TAG));
+
   while(1) {
-    mdns_discovery_start();
     websrv_listen(port);
     sleep(3);
   }

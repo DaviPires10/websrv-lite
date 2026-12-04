@@ -15,78 +15,54 @@ along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
 #include <stdio.h>
-#include <unistd.h>
-#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
 
 #include <sys/stat.h>
 
-
-int
-sys_launch_title(const char* title_id, char* args) {
-  printf("launch title: %s %s\n", title_id, args);
-  return -1;
-}
-
-
-int
-sys_launch_homebrew(const char* cwd, const char* path, const char* args,
-		    const char* env) {
-  char cmd[255];
-  FILE *pf;
-
-  if(!args) {
-    args = "";
-  }
-
-  snprintf(cmd, sizeof(cmd), "%s %s", path, args);
-  printf("launch homebrew: %s\n", cmd);
-
-  if(!(pf=popen(cmd,"r"))) {
-    perror("popen");
-    return -1;
-  }
-
-  return fileno(pf);
-}
-
-int
-sys_launch_daemon(const char* cwd, const char* uri, const char* args,
-		  const char* env) {
-  char cmd[255];
-  FILE *pf;
-
-  if(!args) {
-    args = "";
-  }
-  if(uri[0] != '/') {
-    return -1;
-  }
-
-  snprintf(cmd, sizeof(cmd), "%s %s", uri, args);
-  printf("launch daemon: %s\n", cmd);
-
-  if(!(pf=popen(cmd,"r"))) {
-    perror("popen");
-    return -1;
-  }
-
-  return fileno(pf);
-}
+#include "sys.h"
 
 
 int
 sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
                    const char* args, const char* env) {
-  char filename[] = "/tmp/elfXXXXXX";
-  mktemp(filename);
+  char filename[] = "/tmp/websrv-XXXXXX";
+  char cmd[512];
+  FILE* file;
+  FILE* pipe;
+  int fd;
 
-  FILE *f = fopen(filename, "wx");
-  fwrite(elf, elf_size, 1, f);
-  fclose(f);
+  (void)env;
+  (void)cwd;
 
-  chmod(filename, 0777);
+  if((fd=mkstemp(filename)) < 0) {
+    return -1;
+  }
+  if((file=fdopen(fd, "wb"))) {
+    if(fwrite(elf, elf_size, 1, file) != 1) {
+      fclose(file);
+      unlink(filename);
+      return -1;
+    }
+    fclose(file);
+  } else {
+    close(fd);
+    unlink(filename);
+    return -1;
+  }
 
-  return sys_launch_homebrew(cwd, filename, args, env);
+  chmod(filename, 0700);
+
+  if(!args) {
+    args = "";
+  }
+  snprintf(cmd, sizeof(cmd), "%s %s; rm -f %s", filename, args, filename);
+
+  if(!(pipe=popen(cmd, "r"))) {
+    unlink(filename);
+    return -1;
+  }
+
+  return fileno(pipe);
 }
-
