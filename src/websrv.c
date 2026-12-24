@@ -14,10 +14,8 @@ You should have received a copy of the GNU General Public License
 along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
-#include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
-#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -581,12 +579,8 @@ connection_thread(void* arg) {
 int
 websrv_listen(unsigned short port) {
   struct sockaddr_in server_addr;
-  struct sockaddr_in client_addr;
-  socklen_t addr_len;
   int connfd;
   int srvfd;
-
-  signal(SIGPIPE, SIG_IGN);
 
   if((srvfd=socket(AF_INET, SOCK_STREAM, 0)) < 0) {
     perror("socket");
@@ -618,9 +612,7 @@ websrv_listen(unsigned short port) {
   }
 
   while(1) {
-    addr_len = sizeof(client_addr);
-    if((connfd=accept(srvfd, (struct sockaddr*)&client_addr,
-                      &addr_len)) < 0) {
+    if((connfd=accept(srvfd, NULL, NULL)) < 0) {
       if(errno == EINTR) {
         continue;
       }
@@ -629,21 +621,19 @@ websrv_listen(unsigned short port) {
     }
 
     struct timeval timeout = {IO_TIMEOUT_S, 0};
-    pthread_attr_t attr;
     pthread_t thread;
 
     setsockopt(connfd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
     setsockopt(connfd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
 
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    if(pthread_create(&thread, &attr, connection_thread,
+    if(pthread_create(&thread, NULL, connection_thread,
                       (void*)(intptr_t)connfd)) {
       perror("pthread_create");
       handle_connection(connfd);
       close(connfd);
+      continue;
     }
-    pthread_attr_destroy(&attr);
+    pthread_detach(thread);
   }
 
   close(srvfd);

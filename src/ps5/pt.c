@@ -14,7 +14,6 @@ You should have received a copy of the GNU General Public License
 along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
-#include <errno.h>
 #include <stdarg.h>
 #include <string.h>
 #include <stdio.h>
@@ -24,7 +23,6 @@ along with this program; see the file COPYING. If not, see
 #include <sys/socket.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
-#include <sys/mman.h>
 
 #include <ps5/kernel.h>
 
@@ -80,94 +78,9 @@ pt_resolve(pid_t pid, const char* nid) {
 
 
 int
-pt_trace_me(void) {
-  return sys_ptrace(PT_TRACE_ME, 0, 0, 0);
-}
-
-
-int
-pt_attach(pid_t pid) {
-  if(sys_ptrace(PT_ATTACH, pid, 0, 0) == -1) {
-    return -1;
-  }
-
-  if(waitpid(pid, 0, 0) == -1) {
-    return -1;
-  }
-
-  return 0;
-}
-
-
-int
 pt_detach(pid_t pid, int sig) {
   if(sys_ptrace(PT_DETACH, pid, 0, sig) == -1) {
     return -1;
-  }
-
-  return 0;
-}
-
-int
-pt_follow_fork(pid_t pid) {
-  if(sys_ptrace(PT_FOLLOW_FORK, pid, NULL, 1) == -1) {
-    return -1;
-  }
-
-  if(sys_ptrace(PT_LWP_EVENTS, pid, NULL, 1) == -1) {
-    return -1;
-  }
-
-  return 0;
-}
-
-
-int
-pt_follow_exec(pid_t pid) {
-  if(sys_ptrace(PT_LWP_EVENTS, pid, NULL, 1) == -1) {
-    return -1;
-  }
-
-  return 0;
-}
-
-
-pid_t
-pt_await_child(pid_t pid) {
-  struct ptrace_lwpinfo lwpinfo;
-
-  memset(&lwpinfo, 0, sizeof(lwpinfo));
-  while(!(lwpinfo.pl_flags & PL_FLAG_FORKED)) {
-    if(waitpid(pid, NULL, 0) == -1) {
-      return -1;
-    }
-
-    if(sys_ptrace(PT_LWPINFO, pid, (caddr_t)&lwpinfo, sizeof(lwpinfo)) == -1) {
-      return -1;
-    }
-  }
-
-  if(waitpid(lwpinfo.pl_child_pid, NULL, 0) == -1) {
-    return -1;
-  }
-
-  return lwpinfo.pl_child_pid;
-}
-
-
-int
-pt_await_exec(pid_t pid) {
-  struct ptrace_lwpinfo lwpinfo;
-
-  memset(&lwpinfo, 0, sizeof(lwpinfo));
-  while(!(lwpinfo.pl_flags & PL_FLAG_EXEC)) {
-    if(waitpid(pid, NULL, 0) == -1) {
-      return -1;
-    }
-
-    if(sys_ptrace(PT_LWPINFO, pid, (caddr_t)&lwpinfo, sizeof(lwpinfo)) == -1) {
-      return -1;
-    }
   }
 
   return 0;
@@ -234,18 +147,6 @@ pt_copyin(pid_t pid, const void* buf, intptr_t addr, size_t len) {
 
 
 int
-pt_setchar(pid_t pid, intptr_t addr, char val) {
-  return pt_copyin(pid, &val, addr, sizeof(val));
-}
-
-
-int
-pt_setshort(pid_t pid, intptr_t addr, short val) {
-  return pt_copyin(pid, &val, addr, sizeof(val));
-}
-
-
-int
 pt_setlong(pid_t pid, intptr_t addr, long val) {
   return pt_copyin(pid, &val, addr, sizeof(val));
 }
@@ -259,36 +160,6 @@ pt_copyout(pid_t pid, intptr_t addr, void* buf, size_t len) {
     .piod_addr = buf,
     .piod_len = len};
   return sys_ptrace(PT_IO, pid, (caddr_t)&iod, 0);
-}
-
-
-char
-pt_getchar(pid_t pid, intptr_t addr) {
-  char val = 0;
-
-  pt_copyout(pid, addr, &val, sizeof(val));
-
-  return val;
-}
-
-
-short
-pt_getshort(pid_t pid, intptr_t addr) {
-  short val = 0;
-
-  pt_copyout(pid, addr, &val, sizeof(val));
-
-  return val;
-}
-
-
-long
-pt_getlong(pid_t pid, intptr_t addr) {
-  long val = 0;
-
-  pt_copyout(pid, addr, &val, sizeof(val));
-
-  return val;
 }
 
 
@@ -429,18 +300,6 @@ pt_setsockopt(pid_t pid, int fd, int level, int optname, intptr_t optval,
 }
 
 int
-pt_bind(pid_t pid, int sockfd, intptr_t addr, socklen_t addrlen) {
-  return (int)pt_syscall(pid, SYS_bind, sockfd, addr, addrlen);
-}
-
-
-ssize_t
-pt_recvmsg(pid_t pid, int fd, intptr_t msg, int flags) {
-  return (int)pt_syscall(pid, SYS_recvmsg, fd, msg, flags);
-}
-
-
-int
 pt_close(pid_t pid, int fd) {
   return (int)pt_syscall(pid, SYS_close, fd);
 }
@@ -482,13 +341,6 @@ pt_perror(pid_t pid, const char *s) {
 intptr_t
 pt_sceKernelGetProcParam(pid_t pid) {
   intptr_t faddr = pt_resolve(pid, "959qrazPIrg");
-
-  return pt_call(pid, faddr);
-}
-
-intptr_t
-pt_getargv(pid_t pid) {
-  intptr_t faddr = pt_resolve(pid, "FJmglmTMdr4");
 
   return pt_call(pid, faddr);
 }

@@ -29,7 +29,9 @@ BIN  := websrv-ps5.elf
 SRCS := src/main.c src/websrv.c
 SRCS += src/ps5/sys.c src/ps5/pt.c src/ps5/elfldr.c src/ps5/notify.c
 
-CFLAGS := -g -O2 -Wall -Werror -Isrc -DVERSION_TAG=$(VERSION_TAG)
+CFLAGS  := -g -O2 -Wall -Werror -Isrc -DVERSION_TAG=$(VERSION_TAG)
+CFLAGS  += -ffunction-sections -fdata-sections
+LDFLAGS := -Wl,--gc-sections -s
 
 LDADD := -lkernel_sys
 
@@ -39,7 +41,7 @@ clean:
 	rm -f $(BIN)
 
 $(BIN): $(SRCS)
-	$(CC) $(CFLAGS) -o $@ $^ $(LDADD)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $^ $(LDADD)
 
 
 test: $(BIN)

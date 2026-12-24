@@ -23,14 +23,11 @@ along with this program; see the file COPYING. If not, see
 #include <string.h>
 #include <unistd.h>
 
+#include <sys/event.h>
 #include <sys/mman.h>
 #include <sys/ptrace.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
-#include <sys/sysctl.h>
-
-#include <sys/un.h>
-#include <sys/user.h>
 #include <sys/wait.h>
 
 #include <ps5/kernel.h>
@@ -324,7 +321,7 @@ elfldr_payload_args(pid_t pid) {
 }
 
 
-int
+static int
 elfldr_raise_privileges(pid_t pid) {
   static const uint8_t caps[16] = {0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
 				   0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff};
@@ -388,8 +385,8 @@ elfldr_prepare_exec(pid_t pid, uint8_t *elf) {
 }
 
 
-int
-elfldr_set_heap_size(pid_t pid, ssize_t size) {
+static int
+elfldr_set_heap_size(pid_t pid) {
   intptr_t sceLibcHeapSize;
   intptr_t sceLibcParam;
   intptr_t sceProcParam;
@@ -412,13 +409,9 @@ elfldr_set_heap_size(pid_t pid, ssize_t size) {
     return -1;
   }
 
-  if(pt_setlong(pid, sceLibcHeapSize, size)) {
+  if(pt_setlong(pid, sceLibcHeapSize, -1)) {
     perror("pt_setlong");
     return -1;
-  }
-
-  if(size != -1) {
-    return 0;
   }
 
   if(pt_copyout(pid, sceLibcParam+72, &Need_sceLibc,
@@ -431,7 +424,7 @@ elfldr_set_heap_size(pid_t pid, ssize_t size) {
 }
 
 
-int
+static int
 elfldr_set_cwd(pid_t pid, const char* cwd) {
   intptr_t buf;
   int err = 0;
@@ -462,7 +455,7 @@ elfldr_set_cwd(pid_t pid, const char* cwd) {
 }
 
 
-int
+static int
 elfldr_set_environ(pid_t pid, char** envp) {
   size_t size = sizeof(char*);
   intptr_t environ_addr = 0;
@@ -535,7 +528,7 @@ elfldr_set_environ(pid_t pid, char** envp) {
 }
 
 
-int
+static int
 elfldr_set_procname(pid_t pid, const char* name) {
   intptr_t buf;
 
@@ -554,7 +547,7 @@ elfldr_set_procname(pid_t pid, const char* name) {
 }
 
 
-int
+static int
 elfldr_set_stdio(pid_t pid, int stdio) {
   int err = 0;
 
@@ -581,7 +574,7 @@ elfldr_set_stdio(pid_t pid, int stdio) {
 }
 
 
-int
+static int
 elfldr_exec(pid_t pid, uint8_t* elf) {
   uint8_t privcaps[16] = {0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
                           0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff};
@@ -717,7 +710,7 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, char** argv,
   }
 
   // Allow libc to allocate arbitrary amount of memory.
-  elfldr_set_heap_size(pid, -1);
+  elfldr_set_heap_size(pid);
 
   //Insert a breakpoint at the eboot entry.
   if(!(brkpoint=kernel_dynlib_entry_addr(pid, 0))) {

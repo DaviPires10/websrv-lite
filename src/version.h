@@ -21,9 +21,9 @@ along with this program; see the file COPYING. If not, see
 
 #define PAGE_VERSION                         \
   "{"                                        \
-  "\"tag\": " TOSTRING(VERSION_TAG) ","      \
-  "\"date\": " TOSTRING(__DATE__) ","        \
-  "\"time\": " TOSTRING(__TIME__) ","        \
+  "\"tag\": \"" TOSTRING(VERSION_TAG) "\", " \
+  "\"date\": \"" __DATE__ "\", "             \
+  "\"time\": \"" __TIME__ "\", "             \
   "\"api\": 1"                               \
   "}"
 

@@ -40,17 +40,5 @@ The PS5 binary links only `libkernel_sys`; no libmicrohttpd, microdns,
 libsmb2, SceSsl, SceHttp, SceUserService, or SceAppInstUtil dependency remains.
 
 ## License
-ps5-payload-websrv uses [xterm.js][xterm.js] in its web interface, which is licenced 
-under the MIT licence. 
-Unless otherwhise explicitly specified inside induvidual files, The rest is the source 
-code included with ps5-payload-websrv are licensed under the GPLv3+.
-
-
-[bdj]: https://github.com/john-tornblom/bdj-sdk
-[sdk]: https://github.com/ps5-payload-dev/sdk
-[packbrew]: https://github.com/ps5-payload-dev/pacbrew-repo
-[webkit]: https://github.com/Cryptogenic/PS5-IPV6-Kernel-Exploit
-[issues]: https://github.com/ps5-payload-dev/websrv/issues/new
-[elfldr]: https://github.com/ps5-payload-dev/elfldr
-[xterm.js]: https://github.com/xtermjs/xterm.js
-[launcher]: https://github.com/ps5-payload-dev/websrv/raw/refs/heads/master/homebrew/IV9999-FAKE00000_00-HOMEBREWLOADER01.pkg
+Unless otherwise explicitly specified inside individual files, the source code
+included with ps5-payload-websrv is licensed under the GPLv3+.

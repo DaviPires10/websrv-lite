@@ -15,6 +15,7 @@ along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <unistd.h>
 
@@ -23,7 +24,7 @@ along with this program; see the file COPYING. If not, see
 
 
 int
-main(int argc, char** argv) {
+main(void) {
   const uint16_t port = 8080;
 
   signal(SIGPIPE, SIG_IGN);
