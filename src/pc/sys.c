@@ -23,46 +23,8 @@ along with this program; see the file COPYING. If not, see
 
 #include <sys/stat.h>
 
+#include "args.h"
 #include "sys.h"
-
-
-static int
-args_split(char* args, char* argv[], size_t size) {
-  size_t argc = 0;
-  char* ptr = args;
-
-  while(*ptr && argc+1 < size) {
-    char* arg;
-    char* out;
-    int escape = 0;
-
-    while(*ptr == ' ') {
-      ptr++;
-    }
-    if(!*ptr) {
-      break;
-    }
-
-    arg = out = ptr;
-    while(*ptr && (escape || *ptr != ' ')) {
-      if(!escape && *ptr == '\\') {
-        escape = 1;
-        ptr++;
-        continue;
-      }
-      escape = 0;
-      *out++ = *ptr++;
-    }
-    if(*ptr) {
-      ptr++;
-    }
-    *out = 0;
-    argv[argc++] = arg;
-  }
-
-  argv[argc] = 0;
-  return (int)argc;
-}
 
 
 int
@@ -70,14 +32,14 @@ sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
                    const char* args, const char* env) {
   char filename[] = "/tmp/websrv-XXXXXX";
   char* argv[256] = {0};
-  char* parsed;
+  char* envp[256] = {0};
+  char* args_copy = 0;
+  char* env_copy = 0;
   FILE* file;
   int fds[2];
   int syncfd[2];
   int fd;
   pid_t pid;
-
-  (void)env;
 
   if((fd=mkstemp(filename)) < 0) {
     return -1;
@@ -97,25 +59,36 @@ sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
 
   chmod(filename, 0700);
 
-  if(!(parsed=strdup(args ? args : ""))) {
+  if(!(args_copy=strdup(args ? args : "")) ||
+     !(env_copy=strdup(env ? env : ""))) {
+    free(args_copy);
+    free(env_copy);
     unlink(filename);
     return -1;
   }
-  argv[0] = filename;
-  args_split(parsed, argv+1, 255);
+  args_split(args_copy, argv, 256);
+  args_split(env_copy, envp, 256);
+  if(!argv[0]) {
+    argv[0] = filename;
+  }
 
   if(pipe(fds)) {
-    free(parsed);
+    free(args_copy);
+    free(env_copy);
     unlink(filename);
     return -1;
   }
   if(pipe(syncfd)) {
     close(fds[0]);
     close(fds[1]);
-    free(parsed);
+    free(args_copy);
+    free(env_copy);
     unlink(filename);
     return -1;
   }
+  fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+  fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+  fcntl(syncfd[0], F_SETFD, FD_CLOEXEC);
   fcntl(syncfd[1], F_SETFD, FD_CLOEXEC);
 
   if((pid=fork()) == 0) {
@@ -127,7 +100,7 @@ sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
     if(cwd && chdir(cwd)) {
       _exit(127);
     }
-    execv(filename, argv);
+    execve(filename, argv, envp);
     _exit(127);
   }
 
@@ -138,7 +111,8 @@ sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
     while(read(syncfd[0], &byte, 1) < 0 && errno == EINTR) {}
   }
   close(syncfd[0]);
-  free(parsed);
+  free(args_copy);
+  free(env_copy);
   unlink(filename);
 
   if(pid < 0) {

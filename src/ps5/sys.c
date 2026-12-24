@@ -30,81 +30,18 @@ along with this program; see the file COPYING. If not, see
 
 #include <ps5/kernel.h>
 
+#include "args.h"
 #include "elfldr.h"
-#include "notify.h"
 #include "sys.h"
 
 
-/**
- * Split an escaped, space separated argument string.
- **/
-static int
-args_split(const char* args, char** argv, size_t size) {
-  size_t argc = 0;
-
-  memset(argv, 0, size*sizeof(char*));
-  if(!args) {
-    return 0;
-  }
-
-  while(*args && argc+1 < size) {
-    const char* ptr = args;
-    size_t len = 0;
-    int escape = 0;
-    char* arg;
-
-    while(*args == ' ') {
-      args++;
-    }
-    if(!*args) {
-      break;
-    }
-
-    ptr = args;
-    while(*ptr && (escape || *ptr != ' ')) {
-      if(!escape && *ptr == '\\') {
-        escape = 1;
-        ptr++;
-        continue;
-      }
-      escape = 0;
-      len++;
-      ptr++;
-    }
-
-    if(!(arg=malloc(len+1))) {
-      break;
-    }
-
-    escape = 0;
-    len = 0;
-    while(*args && (escape || *args != ' ')) {
-      if(!escape && *args == '\\') {
-        escape = 1;
-        args++;
-        continue;
-      }
-      escape = 0;
-      arg[len++] = *args++;
-    }
-    arg[len] = 0;
-    argv[argc++] = arg;
-
-    if(*args == ' ') {
-      args++;
-    }
-  }
-
-  return (int)argc;
-}
+typedef struct notify_request {
+  char useless1[45];
+  char message[3075];
+} notify_request_t;
 
 
-static void
-args_free(char** argv, int argc) {
-  for(int i=0; i<argc; i++) {
-    free(argv[i]);
-  }
-}
+int sceKernelSendNotificationRequest(int, notify_request_t*, size_t, int);
 
 
 /**
@@ -134,11 +71,22 @@ sys_find_pid(const char* name) {
     return -1;
   }
 
-  for(uint8_t* ptr=buf; ptr<(buf+buf_size);) {
+  uint8_t* end = buf + buf_size;
+  for(uint8_t* ptr=buf; ptr < end;) {
+    size_t left = (size_t)(end-ptr);
     int ki_structsize = *(int*)ptr;
-    pid_t ki_pid = *(pid_t*)&ptr[72];
-    char* ki_tdname = (char*)&ptr[447];
+    pid_t ki_pid;
+    char* ki_tdname;
 
+    if(ki_structsize < 448 || (size_t)ki_structsize > left) {
+      break;
+    }
+    ki_pid = *(pid_t*)&ptr[72];
+    ki_tdname = (char*)&ptr[447];
+    if(!memchr(ki_tdname, 0, (size_t)ki_structsize-447)) {
+      ptr += ki_structsize;
+      continue;
+    }
     ptr += ki_structsize;
     if(!strcmp(name, ki_tdname) && ki_pid != mypid) {
       pid = ki_pid;
@@ -154,10 +102,10 @@ sys_find_pid(const char* name) {
 int
 sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
                    const char* args, const char* env) {
+  char* args_copy = 0;
+  char* env_copy = 0;
   char* argv[255];
   char* envp[255];
-  int argc;
-  int envc;
   int fds[2];
   pid_t pid;
 
@@ -171,19 +119,26 @@ sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
     env = "";
   }
 
-  printf("launch payload: CWD=%s %s %s\n", cwd, env, args);
-
   if(pipe(fds) == -1) {
     perror("pipe");
     return -1;
   }
 
-  argc = args_split(args, argv, 255);
-  envc = args_split(env, envp, 255);
+  if(!(args_copy=strdup(args)) || !(env_copy=strdup(env))) {
+    perror("strdup");
+    free(args_copy);
+    free(env_copy);
+    close(fds[0]);
+    close(fds[1]);
+    return -1;
+  }
+
+  args_split(args_copy, argv, 255);
+  args_split(env_copy, envp, 255);
   pid = elfldr_spawn(cwd, fds[1], elf, elf_size, argv, envp);
 
-  args_free(argv, argc);
-  args_free(envp, envc);
+  free(args_copy);
+  free(env_copy);
   close(fds[1]);
 
   if(pid < 0) {
@@ -198,6 +153,7 @@ sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
 static int
 sys_notify_address(const char* prefix, int port) {
   char ip[INET_ADDRSTRLEN] = "127.0.0.1";
+  notify_request_t req;
   struct ifaddrs* ifaddr;
 
   if(getifaddrs(&ifaddr) == -1) {
@@ -231,7 +187,9 @@ sys_notify_address(const char* prefix, int port) {
 
   freeifaddrs(ifaddr);
 
-  notify("%s %s:%d", prefix, ip, port);
+  memset(&req, 0, sizeof(req));
+  snprintf(req.message, sizeof(req.message), "%s %s:%d", prefix, ip, port);
+  sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
   printf("%s %s:%d\n", prefix, ip, port);
 
   return 0;

@@ -35,6 +35,7 @@ int pt_setlong(pid_t pid, intptr_t addr, long val);
 
 int   pt_getint(pid_t pid, intptr_t addr);
 
+long pt_call(pid_t pid, intptr_t addr, ...);
 long pt_syscall(pid_t pid, int sysno, ...);
 intptr_t pt_resolve(pid_t pid, const char* nid);
 
@@ -54,5 +55,3 @@ int pt_dup2(pid_t pid, int oldfd, int newfd);
 int pt_rdup(pid_t pid, pid_t other_pid, int fd);
 int pt_pipe(pid_t pid, intptr_t pipefd);
 void pt_perror(pid_t pid, const char *s);
-
-intptr_t pt_sceKernelGetProcParam(pid_t pid);

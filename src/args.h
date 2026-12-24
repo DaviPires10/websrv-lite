@@ -14,29 +14,8 @@ You should have received a copy of the GNU General Public License
 along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
-#include <stdio.h>
-#include <string.h>
-#include <stdarg.h>
+#pragma once
 
+#include <stddef.h>
 
-typedef struct notify_request {
-  char useless1[45];
-  char message[3075];
-} notify_request_t;
-
-
-int sceKernelSendNotificationRequest(int, notify_request_t*, size_t, int);
-
-
-void
-notify(const char *fmt, ...) {
-  notify_request_t req;
-  va_list args;
-
-  bzero(&req, sizeof req);
-  va_start(args, fmt);
-  vsnprintf(req.message, sizeof req.message, fmt, args);
-  va_end(args);
-
-  sceKernelSendNotificationRequest(0, &req, sizeof req, 0);
-}
+int args_split(char* args, char* argv[], size_t size);

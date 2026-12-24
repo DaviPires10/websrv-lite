@@ -14,7 +14,43 @@ You should have received a copy of the GNU General Public License
 along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
-#pragma once
+#include "args.h"
 
 
-void notify(const char *fmt, ...);
+int
+args_split(char* args, char* argv[], size_t size) {
+  size_t argc = 0;
+  char* ptr = args;
+
+  while(*ptr && argc+1 < size) {
+    char* arg;
+    char* out;
+    int escape = 0;
+
+    while(*ptr == ' ') {
+      ptr++;
+    }
+    if(!*ptr) {
+      break;
+    }
+
+    arg = out = ptr;
+    while(*ptr && (escape || *ptr != ' ')) {
+      if(!escape && *ptr == '\\') {
+        escape = 1;
+        ptr++;
+        continue;
+      }
+      escape = 0;
+      *out++ = *ptr++;
+    }
+    if(*ptr) {
+      ptr++;
+    }
+    *out = 0;
+    argv[argc++] = arg;
+  }
+
+  argv[argc] = 0;
+  return (int)argc;
+}

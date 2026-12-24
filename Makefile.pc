@@ -14,10 +14,10 @@
 # along with this program; see the file COPYING. If not see
 # <http://www.gnu.org/licenses/>.
 
-VERSION_TAG := $(shell git describe --abbrev=10 --dirty --always --tags)
+VERSION_TAG := $(shell git describe --abbrev=10 --dirty --always --tags 2>/dev/null || echo unknown)
 
 BIN  := websrv.pc
-SRCS := src/main.c src/websrv.c src/pc/sys.c
+SRCS := src/main.c src/websrv.c src/pc/sys.c src/args.c
 
 CFLAGS := -O2 -Wall -Wextra -pthread -Isrc -DVERSION_TAG=$(VERSION_TAG)
 

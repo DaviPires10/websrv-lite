@@ -42,6 +42,10 @@ along with this program; see the file COPYING. If not, see
 #endif
 
 
+#define ELF_MAX_BASE_SIZE (256u << 20)
+#define ELF_MAX_ENV_SIZE  (1u << 20)
+
+
 /**
  * Convenient macros.
  **/
@@ -198,11 +202,19 @@ elfldr_load(pid_t pid, uint8_t *elf, size_t elf_size) {
 
   min_vaddr = TRUNC_PG(min_vaddr);
   max_vaddr = ROUND_PG(max_vaddr);
-  if(max_vaddr <= min_vaddr) {
-    puts("elfldr_load: Malformed memory layout");
+  if(max_vaddr <= min_vaddr || min_vaddr != 0) {
+    puts("elfldr_load: Unsupported memory layout");
     return 0;
   }
-  ctx.base_size = max_vaddr - min_vaddr;
+  ctx.base_size = max_vaddr;
+  if(ctx.base_size > ELF_MAX_BASE_SIZE) {
+    puts("elfldr_load: Image too large");
+    return 0;
+  }
+  if(ehdr->e_entry >= ctx.base_size) {
+    puts("elfldr_load: Malformed entry point");
+    return 0;
+  }
 
   int flags = MAP_PRIVATE | MAP_ANONYMOUS;
   int prot = PROT_READ | PROT_WRITE;
@@ -245,7 +257,8 @@ elfldr_load(pid_t pid, uint8_t *elf, size_t elf_size) {
     if(shdr[i].sh_type != SHT_RELA) {
       continue;
     }
-    if(!range_in(elf_size, shdr[i].sh_offset, shdr[i].sh_size)) {
+    if(!range_in(elf_size, shdr[i].sh_offset, shdr[i].sh_size) ||
+       shdr[i].sh_size % sizeof(Elf64_Rela)) {
       error = 1;
       break;
     }
@@ -260,9 +273,17 @@ elfldr_load(pid_t pid, uint8_t *elf, size_t elf_size) {
     }
   }
 
+  if(error) {
+    free(ctx.base_mirror);
+    pt_munmap(pid, ctx.base_addr, ctx.base_size);
+    return 0;
+  }
+
   if(pt_copyin(ctx.pid, ctx.base_mirror, ctx.base_addr, ctx.base_size)) {
     perror("pt_copyin");
-    error = 1;
+    free(ctx.base_mirror);
+    pt_munmap(pid, ctx.base_addr, ctx.base_size);
+    return 0;
   }
 
   // Set protection bits on mapped segments.
@@ -293,7 +314,7 @@ elfldr_load(pid_t pid, uint8_t *elf, size_t elf_size) {
     }
   }
 
-  if(pt_msync(pid, ctx.base_addr, ctx.base_size, MS_SYNC)) {
+  if(!error && pt_msync(pid, ctx.base_addr, ctx.base_size, MS_SYNC)) {
     pt_perror(pid, "pt_msync");
     error = 1;
   }
@@ -314,9 +335,21 @@ elfldr_load(pid_t pid, uint8_t *elf, size_t elf_size) {
  **/
 static intptr_t
 elfldr_payload_args(pid_t pid) {
+  int master_opts[6] = {20, IPPROTO_IPV6, IPV6_TCLASS, 0, 0, 0};
+  int victim_opts[5] = {0};
+  intptr_t args_data[6];
+  int pipefds[2];
+  int sockfds[2];
+  int zero = 0;
   int victim_sock;
   int master_sock;
   intptr_t buf;
+  intptr_t args;
+  intptr_t rwpipe;
+  intptr_t rwpair;
+  intptr_t kpipe_addr;
+  intptr_t payloadout;
+  intptr_t getpid;
   int pipe0;
   int pipe1;
 
@@ -331,13 +364,9 @@ elfldr_payload_args(pid_t pid) {
     return 0;
   }
 
-  pt_setint(pid, buf+0x00, 20);
-  pt_setint(pid, buf+0x04, IPPROTO_IPV6);
-  pt_setint(pid, buf+0x08, IPV6_TCLASS);
-  pt_setint(pid, buf+0x0c, 0);
-  pt_setint(pid, buf+0x10, 0);
-  pt_setint(pid, buf+0x14, 0);
-  if(pt_setsockopt(pid, master_sock, IPPROTO_IPV6, IPV6_2292PKTOPTIONS, buf, 24)) {
+  if(pt_copyin(pid, master_opts, buf, sizeof(master_opts)) ||
+     pt_setsockopt(pid, master_sock, IPPROTO_IPV6, IPV6_2292PKTOPTIONS,
+                   buf, sizeof(master_opts))) {
     pt_perror(pid, "pt_setsockopt");
     return 0;
   }
@@ -347,12 +376,9 @@ elfldr_payload_args(pid_t pid) {
     return 0;
   }
 
-  pt_setint(pid, buf+0x00, 0);
-  pt_setint(pid, buf+0x04, 0);
-  pt_setint(pid, buf+0x08, 0);
-  pt_setint(pid, buf+0x0c, 0);
-  pt_setint(pid, buf+0x10, 0);
-  if(pt_setsockopt(pid, victim_sock, IPPROTO_IPV6, IPV6_PKTINFO, buf, 20)) {
+  if(pt_copyin(pid, victim_opts, buf, sizeof(victim_opts)) ||
+     pt_setsockopt(pid, victim_sock, IPPROTO_IPV6, IPV6_PKTINFO,
+                   buf, sizeof(victim_opts))) {
     pt_perror(pid, "pt_setsockopt");
     return 0;
   }
@@ -366,27 +392,41 @@ elfldr_payload_args(pid_t pid) {
     pt_perror(pid, "pt_pipe");
     return 0;
   }
-  pipe0 = pt_getint(pid, buf);
-  pipe1 = pt_getint(pid, buf+4);
+  if((pipe0=pt_getint(pid, buf)) < 0 || (pipe1=pt_getint(pid, buf+4)) < 0) {
+    puts("pt_getint failed");
+    return 0;
+  }
 
-  intptr_t args       = buf;
-  intptr_t rwpipe     = buf + 0x100;
-  intptr_t rwpair     = buf + 0x200;
-  intptr_t kpipe_addr = kernel_get_proc_file(pid, pipe0);
-  intptr_t payloadout = buf + 0x300;
-  intptr_t getpid      = pt_resolve(pid, "HoLVWNanBBc");
+  args       = buf;
+  rwpipe     = buf + 0x100;
+  rwpair     = buf + 0x200;
+  kpipe_addr = kernel_get_proc_file(pid, pipe0);
+  payloadout = buf + 0x300;
+  getpid     = pt_resolve(pid, "HoLVWNanBBc");
 
-  pt_setlong(pid, args + 0x00, getpid);
-  pt_setlong(pid, args + 0x08, rwpipe);
-  pt_setlong(pid, args + 0x10, rwpair);
-  pt_setlong(pid, args + 0x18, kpipe_addr);
-  pt_setlong(pid, args + 0x20, KERNEL_ADDRESS_DATA_BASE);
-  pt_setlong(pid, args + 0x28, payloadout);
-  pt_setint(pid, rwpipe + 0, pipe0);
-  pt_setint(pid, rwpipe + 4, pipe1);
-  pt_setint(pid, rwpair + 0, master_sock);
-  pt_setint(pid, rwpair + 4, victim_sock);
-  pt_setint(pid, payloadout, 0);
+  if(!kpipe_addr || !getpid) {
+    puts("elfldr_payload_args: resolve failed");
+    return 0;
+  }
+
+  args_data[0] = getpid;
+  args_data[1] = rwpipe;
+  args_data[2] = rwpair;
+  args_data[3] = kpipe_addr;
+  args_data[4] = KERNEL_ADDRESS_DATA_BASE;
+  args_data[5] = payloadout;
+  pipefds[0] = pipe0;
+  pipefds[1] = pipe1;
+  sockfds[0] = master_sock;
+  sockfds[1] = victim_sock;
+
+  if(pt_copyin(pid, args_data, args, sizeof(args_data)) ||
+     pt_copyin(pid, pipefds, rwpipe, sizeof(pipefds)) ||
+     pt_copyin(pid, sockfds, rwpair, sizeof(sockfds)) ||
+     pt_copyin(pid, &zero, payloadout, sizeof(zero))) {
+    pt_perror(pid, "pt_copyin");
+    return 0;
+  }
 
   return args;
 }
@@ -463,7 +503,7 @@ elfldr_set_heap_size(pid_t pid) {
   intptr_t sceProcParam;
   intptr_t Need_sceLibc;
 
-  if(!(sceProcParam=pt_sceKernelGetProcParam(pid))) {
+  if(!(sceProcParam=pt_call(pid, pt_resolve(pid, "959qrazPIrg")))) {
     pt_perror(pid, "pt_sceKernelGetProcParam");
     return -1;
   }
@@ -496,12 +536,19 @@ elfldr_set_heap_size(pid_t pid) {
 
 
 static int
-elfldr_set_cwd(pid_t pid, const char* cwd) {
+elfldr_call_with_string(pid_t pid, const char* str, int sysno, intptr_t pre) {
   intptr_t buf;
+  size_t len;
+  long ret;
   int err = 0;
 
-  if(!cwd) {
-    cwd = "/";
+  if(!str) {
+    str = "";
+  }
+  len = strlen(str) + 1;
+  if(len > PAGE_SIZE) {
+    puts("elfldr_call_with_string: value too long");
+    return -1;
   }
 
   if((buf=pt_mmap(pid, 0, PAGE_SIZE, PROT_READ | PROT_WRITE,
@@ -510,17 +557,29 @@ elfldr_set_cwd(pid_t pid, const char* cwd) {
     return -1;
   }
 
-  if(pt_copyin(pid, cwd, buf, strlen(cwd)+1)) {
+  if(pt_copyin(pid, str, buf, len)) {
     puts("pt_copyin() failed");
     err = -1;
-  }
-  else if (pt_syscall(pid, SYS_chdir, buf) < 0) {
-    pt_perror(pid, "chdir");
-    err = -1;
+  } else {
+    if(sysno == SYS_chdir) {
+      ret = pt_syscall(pid, sysno, buf);
+    } else {
+      ret = pt_syscall(pid, sysno, pre, buf);
+    }
+    if(ret < 0) {
+      pt_perror(pid, sysno == SYS_chdir ? "chdir" : "thr_set_name");
+      err = -1;
+    }
   }
 
-  pt_msync(pid, buf, PAGE_SIZE, MS_SYNC);
-  pt_munmap(pid, buf, PAGE_SIZE);
+  if(pt_msync(pid, buf, PAGE_SIZE, MS_SYNC)) {
+    puts("pt_msync() failed");
+    err = -1;
+  }
+  if(pt_munmap(pid, buf, PAGE_SIZE)) {
+    puts("pt_munmap() failed");
+    err = -1;
+  }
 
   return err;
 }
@@ -541,7 +600,18 @@ elfldr_set_environ(pid_t pid, char** envp) {
 
   // compute needed memory size and number of variables
   while(envp[n]) {
-    size += (8 + strlen(envp[n]) + 1);
+    size_t len;
+    if(n >= 255) {
+      puts("elfldr_set_environ: too many variables");
+      return -1;
+    }
+    len = strlen(envp[n]) + 1;
+    if(size > ELF_MAX_ENV_SIZE - 8 ||
+       len > ELF_MAX_ENV_SIZE - 8 - size) {
+      puts("elfldr_set_environ: environment too large");
+      return -1;
+    }
+    size += 8 + len;
     n++;
   }
   size = ROUND_PG(size);
@@ -594,25 +664,6 @@ elfldr_set_environ(pid_t pid, char** envp) {
     pt_munmap(pid, envp_addr, size);
     return -1;
   }
-
-  return 0;
-}
-
-
-static int
-elfldr_set_procname(pid_t pid, const char* name) {
-  intptr_t buf;
-
-  if((buf=pt_mmap(pid, 0, PAGE_SIZE, PROT_READ | PROT_WRITE,
-		  MAP_ANONYMOUS | MAP_PRIVATE, -1, 0)) == -1) {
-    pt_perror(pid, "pt_mmap");
-    return -1;
-  }
-
-  pt_copyin(pid, name, buf, strlen(name)+1);
-  pt_syscall(pid, SYS_thr_set_name, -1, buf);
-  pt_msync(pid, buf, PAGE_SIZE, MS_SYNC);
-  pt_munmap(pid, buf, PAGE_SIZE);
 
   return 0;
 }
@@ -761,6 +812,7 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, size_t elf_size,
   EV_SET(&evt, pid, EVFILT_PROC, EV_ADD, NOTE_EXEC, 0, 0);
   if(kevent(kq, &evt, 1, &evt, 1, 0) < 0) {
     perror("kevent");
+    kill(pid, SIGKILL);
     free(stack);
     close(kq);
     return -1;
@@ -768,6 +820,7 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, size_t elf_size,
 
   if(waitpid(pid, 0, 0) < 0) {
     perror("waitpid");
+    kill(pid, SIGKILL);
     free(stack);
     close(kq);
     return -1;
@@ -830,7 +883,8 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, size_t elf_size,
     return elfldr_abort(pid);
   }
 
-  if(elfldr_set_procname(pid, argv[0] ? argv[0] : "payload")) {
+  if(elfldr_call_with_string(pid, argv[0] ? argv[0] : "payload",
+                             SYS_thr_set_name, -1)) {
     puts("elfldr_set_procname failed");
     return elfldr_abort(pid);
   }
@@ -838,7 +892,7 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, size_t elf_size,
     puts("elfldr_set_environ failed");
     return elfldr_abort(pid);
   }
-  if(elfldr_set_cwd(pid, cwd)) {
+  if(elfldr_call_with_string(pid, cwd ? cwd : "/", SYS_chdir, 0)) {
     puts("elfldr_set_cwd failed");
     return elfldr_abort(pid);
   }
@@ -849,8 +903,7 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, size_t elf_size,
 
   // Execute the ELF
   if(elfldr_exec(pid, elf, elf_size)) {
-    kill(pid, SIGKILL);
-    return -1;
+    return elfldr_abort(pid);
   }
 
   return pid;

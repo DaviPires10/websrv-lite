@@ -23,11 +23,11 @@ else
     $(error PS5_PAYLOAD_SDK is undefined)
 endif
 
-VERSION_TAG := $(shell git describe --abbrev=10 --dirty --always --tags)
+VERSION_TAG := $(shell git describe --abbrev=10 --dirty --always --tags 2>/dev/null || echo unknown)
 
 BIN  := websrv-ps5.elf
-SRCS := src/main.c src/websrv.c
-SRCS += src/ps5/sys.c src/ps5/pt.c src/ps5/elfldr.c src/ps5/notify.c
+SRCS := src/main.c src/websrv.c src/args.c
+SRCS += src/ps5/sys.c src/ps5/pt.c src/ps5/elfldr.c
 
 CFLAGS  := -O2 -Wall -Werror -Isrc -DVERSION_TAG=$(VERSION_TAG)
 CFLAGS  += -ffunction-sections -fdata-sections

@@ -18,6 +18,7 @@ along with this program; see the file COPYING. If not, see
 #include <string.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <pthread.h>
 
 #include <sys/ptrace.h>
 #include <sys/socket.h>
@@ -29,6 +30,9 @@ along with this program; see the file COPYING. If not, see
 #include "pt.h"
 
 
+static pthread_mutex_t ptrace_lock = PTHREAD_MUTEX_INITIALIZER;
+
+
 static int
 sys_ptrace(int request, pid_t pid, caddr_t addr, int data) {
   uint8_t privcaps[16] = {0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
@@ -36,31 +40,35 @@ sys_ptrace(int request, pid_t pid, caddr_t addr, int data) {
   pid_t mypid = getpid();
   uint8_t caps[16];
   uint64_t authid;
-  int ret;
+  int ret = -1;
+
+  pthread_mutex_lock(&ptrace_lock);
 
   if(!(authid=kernel_get_ucred_authid(mypid))) {
-    return -1;
+    goto out;
   }
   if(kernel_get_ucred_caps(mypid, caps)) {
-    return -1;
+    goto out;
   }
-
   if(kernel_set_ucred_authid(mypid, 0x4800000000010003l)) {
-    return -1;
+    goto out;
   }
   if(kernel_set_ucred_caps(mypid, privcaps)) {
-    return -1;
+    kernel_set_ucred_authid(mypid, authid);
+    goto out;
   }
 
   ret = (int)syscall(SYS_ptrace, request, pid, addr, data);
 
   if(kernel_set_ucred_authid(mypid, authid)) {
-    return -1;
+    ret = -1;
   }
   if(kernel_set_ucred_caps(mypid, caps)) {
-    return -1;
+    ret = -1;
   }
 
+out:
+  pthread_mutex_unlock(&ptrace_lock);
   return ret;
 }
 
@@ -189,7 +197,7 @@ pt_step_until_return(pid_t pid, struct reg* jmp_reg,
 }
 
 
-static long
+long
 pt_call(pid_t pid, intptr_t addr, ...) {
   struct reg jmp_reg;
   struct reg bak_reg;
@@ -321,12 +329,4 @@ pt_perror(pid_t pid, const char *s) {
 
   snprintf(buf, sizeof(buf), "%s: %s", s, strerror(err));
   puts(buf);
-}
-
-
-intptr_t
-pt_sceKernelGetProcParam(pid_t pid) {
-  intptr_t faddr = pt_resolve(pid, "959qrazPIrg");
-
-  return pt_call(pid, faddr);
 }

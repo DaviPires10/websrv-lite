@@ -16,13 +16,16 @@ along with this program; see the file COPYING. If not, see
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
 
@@ -31,10 +34,18 @@ along with this program; see the file COPYING. If not, see
 #include "websrv.h"
 
 
-#define HEADER_MAX   16384u
-#define BODY_MAX     (64u << 20)
-#define BOUNDARY_MAX 200u
-#define IO_TIMEOUT_S 30
+#define HEADER_MAX       16384u
+#define BODY_MAX         (64u << 20)
+#define FIELD_MAX        65536u
+#define CWD_MAX          4095u
+#define BOUNDARY_MAX     200u
+#define MAX_CONNECTIONS  32
+#define IO_TIMEOUT_S     30
+#define REQUEST_TIMEOUT_S 120u
+
+
+static pthread_mutex_t conn_lock = PTHREAD_MUTEX_INITIALIZER;
+static int active_connections = 0;
 
 
 typedef struct request {
@@ -53,6 +64,7 @@ status_text(unsigned int status) {
   case 400: return "Bad Request";
   case 404: return "Not Found";
   case 405: return "Method Not Allowed";
+  case 408: return "Request Timeout";
   case 411: return "Length Required";
   case 413: return "Payload Too Large";
   case 431: return "Request Header Fields Too Large";
@@ -158,12 +170,18 @@ read_request(int fd, request_t* req, char* header) {
   size_t used = 0;
   size_t header_len;
   size_t content_length = 0;
+  time_t deadline = time(NULL) + REQUEST_TIMEOUT_S;
   int have_length = 0;
 
   memset(req, 0, sizeof(*req));
 
   while(used < HEADER_MAX) {
-    ssize_t n = recv(fd, header+used, HEADER_MAX-used, 0);
+    ssize_t n;
+
+    if(time(NULL) >= deadline) {
+      return 408;
+    }
+    n = recv(fd, header+used, HEADER_MAX-used, 0);
 
     if(n < 0) {
       if(errno == EINTR) {
@@ -225,8 +243,12 @@ read_request(int fd, request_t* req, char* header) {
 
       if(!strcasecmp(line, "Content-Length")) {
         char* tail = 0;
-        unsigned long long length = strtoull(value, &tail, 10);
+        unsigned long long length;
 
+        if(have_length) {
+          return 400;
+        }
+        length = strtoull(value, &tail, 10);
         if(tail == value || *tail) {
           return 400;
         }
@@ -263,7 +285,12 @@ read_request(int fd, request_t* req, char* header) {
     }
 
     while(already < content_length) {
-      ssize_t n = recv(fd, req->body+already, content_length-already, 0);
+      ssize_t n;
+
+      if(time(NULL) >= deadline) {
+        return 408;
+      }
+      n = recv(fd, req->body+already, content_length-already, 0);
 
       if(n < 0) {
         if(errno == EINTR) {
@@ -287,7 +314,8 @@ get_boundary(const char* type, char* boundary, size_t size) {
   const char* ptr = type;
 
   while(*ptr) {
-    if(!strncasecmp(ptr, "boundary=", 9)) {
+    if((ptr == type || ptr[-1] == ';' || ptr[-1] == ' ' || ptr[-1] == '\t') &&
+       !strncasecmp(ptr, "boundary=", 9)) {
       const char* value = ptr+9;
       size_t len = 0;
 
@@ -295,6 +323,9 @@ get_boundary(const char* type, char* boundary, size_t size) {
         value++;
         while(value[len] && value[len] != '"') {
           len++;
+        }
+        if(value[len] != '"') {
+          return -1;
         }
       } else {
         while(value[len] && value[len] != ';' &&
@@ -410,10 +441,19 @@ multipart_fields(request_t* req, const char* boundary, char** args,
     part_name(cur, (size_t)(headers_end-cur), name, sizeof(name));
 
     if(!strcmp(name, "args")) {
+      if(data_len > FIELD_MAX) {
+        return 0;
+      }
       set_string(args, data, data_len);
     } else if(!strcmp(name, "env")) {
+      if(data_len > FIELD_MAX) {
+        return 0;
+      }
       set_string(env, data, data_len);
     } else if(!strcmp(name, "cwd")) {
+      if(data_len > CWD_MAX) {
+        return 0;
+      }
       set_string(cwd, data, data_len);
     } else if(!strcmp(name, "pipe")) {
       *pipe = data_len > 0 && data[0] == '1';
@@ -443,9 +483,22 @@ stream_pipe(int fd, int pipefd) {
 
   if(!send_all(fd, head, sizeof(head)-1)) {
     for(;;) {
-      ssize_t n = read(pipefd, buf, sizeof(buf));
+      struct pollfd pfd = {.fd = pipefd, .events = POLLIN};
+      int ready = poll(&pfd, 1, IO_TIMEOUT_S*1000);
+      ssize_t n;
       char chunk[32];
       int chunk_len;
+
+      if(ready < 0) {
+        if(errno == EINTR) {
+          continue;
+        }
+        break;
+      }
+      if(ready == 0) {
+        break;
+      }
+      n = read(pipefd, buf, sizeof(buf));
 
       if(n < 0) {
         if(errno == EINTR) {
@@ -562,6 +615,10 @@ connection_thread(void* arg) {
   handle_connection(fd);
   close(fd);
 
+  pthread_mutex_lock(&conn_lock);
+  active_connections--;
+  pthread_mutex_unlock(&conn_lock);
+
   return 0;
 }
 
@@ -576,6 +633,7 @@ websrv_listen(unsigned short port) {
     perror("socket");
     return -1;
   }
+  fcntl(srvfd, F_SETFD, FD_CLOEXEC);
 
   if(setsockopt(srvfd, SOL_SOCKET, SO_REUSEADDR, &(int){1},
                 sizeof(int)) < 0) {
@@ -609,6 +667,17 @@ websrv_listen(unsigned short port) {
       perror("accept");
       break;
     }
+    fcntl(connfd, F_SETFD, FD_CLOEXEC);
+
+    pthread_mutex_lock(&conn_lock);
+    if(active_connections >= MAX_CONNECTIONS) {
+      pthread_mutex_unlock(&conn_lock);
+      respond(connfd, 503, "text/plain", "", 0);
+      close(connfd);
+      continue;
+    }
+    active_connections++;
+    pthread_mutex_unlock(&conn_lock);
 
     struct timeval timeout = {IO_TIMEOUT_S, 0};
     pthread_t thread;
@@ -621,6 +690,9 @@ websrv_listen(unsigned short port) {
       perror("pthread_create");
       handle_connection(connfd);
       close(connfd);
+      pthread_mutex_lock(&conn_lock);
+      active_connections--;
+      pthread_mutex_unlock(&conn_lock);
       continue;
     }
     pthread_detach(thread);
