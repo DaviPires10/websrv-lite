@@ -558,6 +558,25 @@ elfldr_call_with_string(pid_t pid, const char* str, int sysno, intptr_t pre) {
 
 
 static int
+elfldr_set_procname(pid_t pid, const char* name) {
+  char procname[32]; /* SYS_thr_set_name accepts at most 31 bytes */
+  size_t len;
+
+  if(!name) {
+    name = "payload";
+  }
+  len = strlen(name);
+  if(len >= sizeof(procname)) {
+    len = sizeof(procname) - 1;
+  }
+  memcpy(procname, name, len);
+  procname[len] = 0;
+
+  return elfldr_call_with_string(pid, procname, SYS_thr_set_name, -1);
+}
+
+
+static int
 elfldr_set_environ(pid_t pid, char** envp) {
   size_t size = sizeof(char*);
   intptr_t environ_addr = 0;
@@ -854,8 +873,7 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, size_t elf_size,
     return elfldr_abort(pid);
   }
 
-  if(elfldr_call_with_string(pid, argv[0] ? argv[0] : "payload",
-                             SYS_thr_set_name, -1)) {
+  if(elfldr_set_procname(pid, argv[0])) {
     puts("elfldr_set_procname failed");
     return elfldr_abort(pid);
   }
