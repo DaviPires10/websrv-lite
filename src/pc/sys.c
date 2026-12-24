@@ -14,6 +14,8 @@ You should have received a copy of the GNU General Public License
 along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,17 +26,58 @@ along with this program; see the file COPYING. If not, see
 #include "sys.h"
 
 
+static int
+args_split(char* args, char* argv[], size_t size) {
+  size_t argc = 0;
+  char* ptr = args;
+
+  while(*ptr && argc+1 < size) {
+    char* arg;
+    char* out;
+    int escape = 0;
+
+    while(*ptr == ' ') {
+      ptr++;
+    }
+    if(!*ptr) {
+      break;
+    }
+
+    arg = out = ptr;
+    while(*ptr && (escape || *ptr != ' ')) {
+      if(!escape && *ptr == '\\') {
+        escape = 1;
+        ptr++;
+        continue;
+      }
+      escape = 0;
+      *out++ = *ptr++;
+    }
+    if(*ptr) {
+      ptr++;
+    }
+    *out = 0;
+    argv[argc++] = arg;
+  }
+
+  argv[argc] = 0;
+  return (int)argc;
+}
+
+
 int
 sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
                    const char* args, const char* env) {
   char filename[] = "/tmp/websrv-XXXXXX";
-  char cmd[512];
+  char* argv[256] = {0};
+  char* parsed;
   FILE* file;
-  FILE* pipe;
+  int fds[2];
+  int syncfd[2];
   int fd;
+  pid_t pid;
 
   (void)env;
-  (void)cwd;
 
   if((fd=mkstemp(filename)) < 0) {
     return -1;
@@ -54,15 +97,54 @@ sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
 
   chmod(filename, 0700);
 
-  if(!args) {
-    args = "";
-  }
-  snprintf(cmd, sizeof(cmd), "%s %s; rm -f %s", filename, args, filename);
-
-  if(!(pipe=popen(cmd, "r"))) {
+  if(!(parsed=strdup(args ? args : ""))) {
     unlink(filename);
     return -1;
   }
+  argv[0] = filename;
+  args_split(parsed, argv+1, 255);
 
-  return fileno(pipe);
+  if(pipe(fds)) {
+    free(parsed);
+    unlink(filename);
+    return -1;
+  }
+  if(pipe(syncfd)) {
+    close(fds[0]);
+    close(fds[1]);
+    free(parsed);
+    unlink(filename);
+    return -1;
+  }
+  fcntl(syncfd[1], F_SETFD, FD_CLOEXEC);
+
+  if((pid=fork()) == 0) {
+    close(fds[0]);
+    close(syncfd[0]);
+    dup2(fds[1], STDOUT_FILENO);
+    dup2(fds[1], STDERR_FILENO);
+    close(fds[1]);
+    if(cwd && chdir(cwd)) {
+      _exit(127);
+    }
+    execv(filename, argv);
+    _exit(127);
+  }
+
+  close(fds[1]);
+  close(syncfd[1]);
+  if(pid > 0) {
+    char byte;
+    while(read(syncfd[0], &byte, 1) < 0 && errno == EINTR) {}
+  }
+  close(syncfd[0]);
+  free(parsed);
+  unlink(filename);
+
+  if(pid < 0) {
+    close(fds[0]);
+    return -1;
+  }
+
+  return fds[0];
 }

@@ -180,7 +180,7 @@ sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
 
   argc = args_split(args, argv, 255);
   envc = args_split(env, envp, 255);
-  pid = elfldr_spawn(cwd, fds[1], elf, argv, envp);
+  pid = elfldr_spawn(cwd, fds[1], elf, elf_size, argv, envp);
 
   args_free(argv, argc);
   args_free(envp, envc);

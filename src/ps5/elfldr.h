@@ -16,11 +16,12 @@ along with this program; see the file COPYING. If not, see
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 
 /**
  * Execute an ELF inside a new process.
  **/
-int elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, char** argv,
-                 char** envp);
+int elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, size_t elf_size,
+                 char** argv, char** envp);

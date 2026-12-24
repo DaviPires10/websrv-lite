@@ -119,13 +119,16 @@ respond(int fd, unsigned int status, const char* type,
 static const char*
 mem_find(const char* hay, size_t hay_len, const char* needle,
          size_t needle_len) {
+  const char* end;
+
   if(needle_len == 0 || needle_len > hay_len) {
     return 0;
   }
 
-  for(size_t i=0; i+needle_len<=hay_len; i++) {
-    if(hay[i] == needle[0] && !memcmp(hay+i, needle, needle_len)) {
-      return hay+i;
+  end = hay + hay_len - needle_len;
+  for(; hay<=end; hay++) {
+    if(hay[0] == needle[0] && !memcmp(hay, needle, needle_len)) {
+      return hay;
     }
   }
 
@@ -133,23 +136,9 @@ mem_find(const char* hay, size_t hay_len, const char* needle,
 }
 
 
-static char*
-dup_range(const char* data, size_t len) {
-  char* str = malloc(len+1);
-
-  if(!str) {
-    return 0;
-  }
-  memcpy(str, data, len);
-  str[len] = 0;
-
-  return str;
-}
-
-
 static void
 set_string(char** dst, const char* data, size_t len) {
-  char* str = dup_range(data, len);
+  char* str = strndup(data, len);
 
   if(str) {
     free(*dst);
@@ -542,6 +531,7 @@ handle_connection(int fd) {
   status = read_request(fd, &req, header);
   if(status != 200) {
     respond(fd, (unsigned int)status, "text/plain", "", 0);
+    free(req.body);
     free(header);
     return;
   }

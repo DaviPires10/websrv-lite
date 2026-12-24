@@ -19,7 +19,7 @@ VERSION_TAG := $(shell git describe --abbrev=10 --dirty --always --tags)
 BIN  := websrv.pc
 SRCS := src/main.c src/websrv.c src/pc/sys.c
 
-CFLAGS := -O2 -Wall -Wextra -Isrc -DVERSION_TAG=$(VERSION_TAG)
+CFLAGS := -O2 -Wall -Wextra -pthread -Isrc -DVERSION_TAG=$(VERSION_TAG)
 
 all: $(BIN)
 

@@ -71,13 +71,27 @@ typedef struct elfldr_ctx {
 static const char* SceSpZeroConf = "/system/vsh/app/NPXS40112/eboot.bin";
 
 
+static int
+range_in(size_t size, uint64_t offset, uint64_t length) {
+  return offset <= size && length <= size - offset;
+}
+
+
 /**
 * Parse a R_X86_64_RELATIVE relocatable.
 **/
 static int
 r_relative(elfldr_ctx_t *ctx, Elf64_Rela* rela) {
-  intptr_t* loc = ctx->base_mirror + rela->r_offset;
-  intptr_t val = ctx->base_addr + rela->r_addend;
+  intptr_t* loc;
+  intptr_t val;
+
+  if(rela->r_offset > ctx->base_size ||
+     sizeof(*loc) > ctx->base_size - rela->r_offset) {
+    return -1;
+  }
+
+  loc = ctx->base_mirror + rela->r_offset;
+  val = ctx->base_addr + rela->r_addend;
 
   *loc = val;
 
@@ -90,16 +104,18 @@ r_relative(elfldr_ctx_t *ctx, Elf64_Rela* rela) {
  **/
 static int
 data_load(elfldr_ctx_t *ctx, Elf64_Phdr *phdr) {
-  void* data = ctx->base_mirror + phdr->p_vaddr;
+  void* data;
 
-  if(!phdr->p_memsz) {
+  if(!phdr->p_memsz || !phdr->p_filesz) {
     return 0;
   }
 
-  if(!phdr->p_filesz) {
-    return 0;
+  if(phdr->p_vaddr > ctx->base_size ||
+     phdr->p_filesz > ctx->base_size - phdr->p_vaddr) {
+    return -1;
   }
 
+  data = ctx->base_mirror + phdr->p_vaddr;
   memcpy(data, ctx->elf+phdr->p_offset, phdr->p_filesz);
 
   return 0;
@@ -110,38 +126,82 @@ data_load(elfldr_ctx_t *ctx, Elf64_Phdr *phdr) {
  * Load an ELF into the address space of a process with the given pid.
  **/
 static intptr_t
-elfldr_load(pid_t pid, uint8_t *elf) {
-  Elf64_Ehdr *ehdr = (Elf64_Ehdr*)elf;
-  Elf64_Phdr *phdr = (Elf64_Phdr*)(elf + ehdr->e_phoff);
-  Elf64_Shdr *shdr = (Elf64_Shdr*)(elf + ehdr->e_shoff);
+elfldr_load(pid_t pid, uint8_t *elf, size_t elf_size) {
+  Elf64_Ehdr *ehdr;
+  Elf64_Phdr *phdr;
+  Elf64_Shdr *shdr = 0;
 
   elfldr_ctx_t ctx = {.elf = elf, .pid=pid};
 
   size_t min_vaddr = -1;
   size_t max_vaddr = 0;
-
+  size_t load_count = 0;
   int error = 0;
 
   // Sanity check, we only support 64bit ELFs.
-  if(ehdr->e_ident[0] != 0x7f || ehdr->e_ident[1] != 'E' ||
-     ehdr->e_ident[2] != 'L'  || ehdr->e_ident[3] != 'F') {
+  if(elf_size < sizeof(Elf64_Ehdr) ||
+     elf[0] != 0x7f || elf[1] != 'E' ||
+     elf[2] != 'L'  || elf[3] != 'F' ||
+     elf[EI_CLASS] != ELFCLASS64) {
     puts("elfldr_load: Malformed ELF file");
     return 0;
   }
 
-  // Compute size of virtual memory region.
+  ehdr = (Elf64_Ehdr*)elf;
+  if(ehdr->e_phnum == 0 || ehdr->e_phentsize != sizeof(Elf64_Phdr) ||
+     !range_in(elf_size, ehdr->e_phoff,
+               (uint64_t)ehdr->e_phnum * sizeof(Elf64_Phdr))) {
+    puts("elfldr_load: Malformed program headers");
+    return 0;
+  }
+
+  if(ehdr->e_shnum) {
+    if(ehdr->e_shentsize != sizeof(Elf64_Shdr) ||
+       !range_in(elf_size, ehdr->e_shoff,
+                 (uint64_t)ehdr->e_shnum * sizeof(Elf64_Shdr))) {
+      puts("elfldr_load: Malformed section headers");
+      return 0;
+    }
+    shdr = (Elf64_Shdr*)(elf + ehdr->e_shoff);
+  }
+  phdr = (Elf64_Phdr*)(elf + ehdr->e_phoff);
+
+  // Validate segments and compute size of virtual memory region.
   for(int i=0; i<ehdr->e_phnum; i++) {
+    uint64_t end;
+
+    if(phdr[i].p_type != PT_LOAD) {
+      continue;
+    }
+
+    end = (uint64_t)phdr[i].p_vaddr + phdr[i].p_memsz;
+    if(end < phdr[i].p_vaddr ||
+       phdr[i].p_filesz > phdr[i].p_memsz ||
+       !range_in(elf_size, phdr[i].p_offset, phdr[i].p_filesz)) {
+      puts("elfldr_load: Malformed program header");
+      return 0;
+    }
+
     if(phdr[i].p_vaddr < min_vaddr) {
       min_vaddr = phdr[i].p_vaddr;
     }
-
-    if(max_vaddr < phdr[i].p_vaddr + phdr[i].p_memsz) {
-      max_vaddr = phdr[i].p_vaddr + phdr[i].p_memsz;
+    if(max_vaddr < end) {
+      max_vaddr = (size_t)end;
     }
+    load_count++;
+  }
+
+  if(!load_count || max_vaddr > SIZE_MAX - (PAGE_SIZE - 1)) {
+    puts("elfldr_load: No loadable segments");
+    return 0;
   }
 
   min_vaddr = TRUNC_PG(min_vaddr);
   max_vaddr = ROUND_PG(max_vaddr);
+  if(max_vaddr <= min_vaddr) {
+    puts("elfldr_load: Malformed memory layout");
+    return 0;
+  }
   ctx.base_size = max_vaddr - min_vaddr;
 
   int flags = MAP_PRIVATE | MAP_ANONYMOUS;
@@ -180,12 +240,18 @@ elfldr_load(pid_t pid, uint8_t *elf) {
 
   // Apply relocations.
   for(int i=0; i<ehdr->e_shnum && !error; i++) {
+    Elf64_Rela* rela;
+
     if(shdr[i].sh_type != SHT_RELA) {
       continue;
     }
+    if(!range_in(elf_size, shdr[i].sh_offset, shdr[i].sh_size)) {
+      error = 1;
+      break;
+    }
 
-    Elf64_Rela* rela = (Elf64_Rela*)(elf + shdr[i].sh_offset);
-    for(int j=0; j<shdr[i].sh_size/sizeof(Elf64_Rela); j++) {
+    rela = (Elf64_Rela*)(elf + shdr[i].sh_offset);
+    for(int j=0; j<shdr[i].sh_size/sizeof(Elf64_Rela) && !error; j++) {
       switch(rela[j].r_info & 0xffffffffl) {
       case R_X86_64_RELATIVE:
 	error = r_relative(&ctx, &rela[j]);
@@ -203,6 +269,11 @@ elfldr_load(pid_t pid, uint8_t *elf) {
   for(int i=0; i<ehdr->e_phnum && !error; i++) {
     if(phdr[i].p_type != PT_LOAD || phdr[i].p_memsz == 0) {
       continue;
+    }
+    if(phdr[i].p_vaddr > ctx.base_size ||
+       ROUND_PG(phdr[i].p_memsz) > ctx.base_size - phdr[i].p_vaddr) {
+      error = 1;
+      break;
     }
 
     if(phdr[i].p_flags & PF_X) {
@@ -351,7 +422,7 @@ elfldr_raise_privileges(pid_t pid) {
  * Prepare registers of a process for execution of an ELF.
  **/
 static int
-elfldr_prepare_exec(pid_t pid, uint8_t *elf) {
+elfldr_prepare_exec(pid_t pid, uint8_t *elf, size_t elf_size) {
   intptr_t entry;
   intptr_t args;
   struct reg r;
@@ -361,7 +432,7 @@ elfldr_prepare_exec(pid_t pid, uint8_t *elf) {
     return -1;
   }
 
-  if(!(entry=elfldr_load(pid, elf))) {
+  if(!(entry=elfldr_load(pid, elf, elf_size))) {
     puts("elfldr_load failed");
     return -1;
   }
@@ -575,7 +646,7 @@ elfldr_set_stdio(pid_t pid, int stdio) {
 
 
 static int
-elfldr_exec(pid_t pid, uint8_t* elf) {
+elfldr_exec(pid_t pid, uint8_t* elf, size_t elf_size) {
   uint8_t privcaps[16] = {0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff,
                           0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff};
   uint8_t orgcaps[16];
@@ -589,7 +660,7 @@ elfldr_exec(pid_t pid, uint8_t* elf) {
     return -1;
   }
 
-  if(elfldr_prepare_exec(pid, elf)) {
+  if(elfldr_prepare_exec(pid, elf, elf_size)) {
     puts("elfldr_prepare_exec failed");
     return -1;
   }
@@ -647,12 +718,19 @@ elfldr_rfork_entry(void* ctx) {
 }
 
 
+static int
+elfldr_abort(pid_t pid) {
+  pt_detach(pid, SIGKILL);
+  return -1;
+}
+
+
 /**
  * Execute an ELF inside a new process.
  **/
 pid_t
-elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, char** argv,
-             char** envp) {
+elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, size_t elf_size,
+             char** argv, char** envp) {
   uint8_t int3instr = 0xcc;
   struct kevent evt;
   intptr_t brkpoint;
@@ -698,74 +776,79 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, char** argv,
   free(stack);
   close(kq);
 
-  elfldr_raise_privileges(pid);
+  if(elfldr_raise_privileges(pid)) {
+    puts("elfldr_raise_privileges failed");
+    return elfldr_abort(pid);
+  }
 
   // The proc is now in the STOP state, with the instruction pointer pointing
   // at the libkernel entry. Let the kernel assign process parameters accessed
   // via sceKernelGetProcParam()
   if(pt_syscall(pid, 599)) {
     puts("sys_dynlib_process_needed_and_relocate failed");
-    pt_detach(pid, SIGKILL);
-    return -1;
+    return elfldr_abort(pid);
   }
 
   // Allow libc to allocate arbitrary amount of memory.
-  elfldr_set_heap_size(pid);
+  if(elfldr_set_heap_size(pid)) {
+    puts("elfldr_set_heap_size failed");
+    return elfldr_abort(pid);
+  }
 
   //Insert a breakpoint at the eboot entry.
   if(!(brkpoint=kernel_dynlib_entry_addr(pid, 0))) {
     puts("kernel_dynlib_entry_addr failed");
-    pt_detach(pid, SIGKILL);
-    return -1;
+    return elfldr_abort(pid);
   }
   brkpoint += 58;// offset to invocation of main()
 
   if(kernel_mprotect(pid, brkpoint, PAGE_SIZE, PROT_READ | PROT_WRITE | PROT_EXEC)) {
     puts("kernel_mprotect failed");
-    pt_detach(pid, SIGKILL);
-    return -1;
+    return elfldr_abort(pid);
   }
 
   if(pt_copyout(pid, brkpoint, &orginstr, sizeof(orginstr))) {
     perror("pt_copyout");
-    pt_detach(pid, SIGKILL);
-    return -1;
+    return elfldr_abort(pid);
   }
   if(pt_copyin(pid, &int3instr, brkpoint, sizeof(int3instr))) {
     perror("pt_copyin");
-    pt_detach(pid, SIGKILL);
-    return -1;
+    return elfldr_abort(pid);
   }
 
   // Continue execution until we hit the breakpoint, then remove it.
   if(pt_continue(pid, SIGCONT)) {
     perror("pt_continue");
-    pt_detach(pid, SIGKILL);
-    return -1;
+    return elfldr_abort(pid);
   }
   if(waitpid(pid, 0, 0) == -1) {
     perror("waitpid");
-    pt_detach(pid, SIGKILL);
-    return -1;
+    return elfldr_abort(pid);
   }
   if(pt_copyin(pid, &orginstr, brkpoint, sizeof(orginstr))) {
     perror("pt_copyin");
-    pt_detach(pid, SIGKILL);
-    return -1;
+    return elfldr_abort(pid);
   }
 
-  if(argv[0]) {
-    elfldr_set_procname(pid, argv[0]);
-  } else {
-    elfldr_set_procname(pid, "payload");
+  if(elfldr_set_procname(pid, argv[0] ? argv[0] : "payload")) {
+    puts("elfldr_set_procname failed");
+    return elfldr_abort(pid);
   }
-
-  elfldr_set_environ(pid, envp);
-  elfldr_set_cwd(pid, cwd);
-  elfldr_set_stdio(pid, stdio);
+  if(elfldr_set_environ(pid, envp)) {
+    puts("elfldr_set_environ failed");
+    return elfldr_abort(pid);
+  }
+  if(elfldr_set_cwd(pid, cwd)) {
+    puts("elfldr_set_cwd failed");
+    return elfldr_abort(pid);
+  }
+  if(elfldr_set_stdio(pid, stdio)) {
+    puts("elfldr_set_stdio failed");
+    return elfldr_abort(pid);
+  }
 
   // Execute the ELF
-  if(elfldr_exec(pid, elf)) {
+  if(elfldr_exec(pid, elf, elf_size)) {
     kill(pid, SIGKILL);
     return -1;
   }

@@ -164,6 +164,32 @@ pt_copyout(pid_t pid, intptr_t addr, void* buf, size_t len) {
 
 
 static long
+pt_step_until_return(pid_t pid, struct reg* jmp_reg,
+                     const struct reg* bak_reg) {
+  if(pt_setregs(pid, jmp_reg)) {
+    return -1;
+  }
+
+  // single step until the function returns
+  while(jmp_reg->r_rsp <= bak_reg->r_rsp) {
+    if(pt_step(pid)) {
+      return -1;
+    }
+    if(pt_getregs(pid, jmp_reg)) {
+      return -1;
+    }
+  }
+
+  // restore registers
+  if(pt_setregs(pid, bak_reg)) {
+    return -1;
+  }
+
+  return jmp_reg->r_rax;
+}
+
+
+static long
 pt_call(pid_t pid, intptr_t addr, ...) {
   struct reg jmp_reg;
   struct reg bak_reg;
@@ -185,26 +211,7 @@ pt_call(pid_t pid, intptr_t addr, ...) {
   jmp_reg.r_r9  = va_arg(ap, int64_t);
   va_end(ap);
 
-  if(pt_setregs(pid, &jmp_reg)) {
-    return -1;
-  }
-
-  // single step until the function returns
-  while(jmp_reg.r_rsp <= bak_reg.r_rsp) {
-    if(pt_step(pid)) {
-      return -1;
-    }
-    if(pt_getregs(pid, &jmp_reg)) {
-      return -1;
-    }
-  }
-
-  // restore registers
-  if(pt_setregs(pid, &bak_reg)) {
-    return -1;
-  }
-
-  return jmp_reg.r_rax;
+  return pt_step_until_return(pid, &jmp_reg, &bak_reg);
 }
 
 
@@ -238,26 +245,7 @@ pt_syscall(pid_t pid, int sysno, ...) {
   jmp_reg.r_r9  = va_arg(ap, int64_t);
   va_end(ap);
 
-  if(pt_setregs(pid, &jmp_reg)) {
-    return -1;
-  }
-
-  // single step until the function returns
-  while(jmp_reg.r_rsp <= bak_reg.r_rsp) {
-    if(pt_step(pid)) {
-      return -1;
-    }
-    if(pt_getregs(pid, &jmp_reg)) {
-      return -1;
-    }
-  }
-
-  // restore registers
-  if(pt_setregs(pid, &bak_reg)) {
-    return -1;
-  }
-
-  return jmp_reg.r_rax;
+  return pt_step_until_return(pid, &jmp_reg, &bak_reg);
 }
 
 
@@ -331,9 +319,7 @@ pt_perror(pid_t pid, const char *s) {
   int err = pt_getint(pid, addr);
   char buf[255];
 
-  strcpy(buf, s);
-  strcat(buf, ": ");
-  strcat(buf, strerror(err));
+  snprintf(buf, sizeof(buf), "%s: %s", s, strerror(err));
   puts(buf);
 }
 
