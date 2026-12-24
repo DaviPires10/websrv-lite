@@ -19,4 +19,4 @@ along with this program; see the file COPYING. If not, see
 #include <stdint.h>
 
 int sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
-                       const char* args, const char* env);
+                       char* args, char* env);

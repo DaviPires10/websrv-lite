@@ -95,7 +95,7 @@ pt_detach(pid_t pid, int sig) {
 }
 
 
-int
+static int
 pt_step(int pid) {
   if(sys_ptrace(PT_STEP, pid, (caddr_t)1, 0)) {
     return -1;
@@ -122,12 +122,6 @@ pt_continue(pid_t pid, int sig) {
 int
 pt_getint(pid_t pid, intptr_t addr) {
   return sys_ptrace(PT_READ_D, pid, (caddr_t)addr, 0);
-}
-
-
-int
-pt_setint(pid_t pid, intptr_t addr, int val) {
-  return sys_ptrace(PT_WRITE_D, pid, (caddr_t)addr, val);
 }
 
 

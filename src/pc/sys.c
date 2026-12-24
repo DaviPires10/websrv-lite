@@ -29,12 +29,11 @@ along with this program; see the file COPYING. If not, see
 
 int
 sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
-                   const char* args, const char* env) {
+                   char* args, char* env) {
   char filename[] = "/tmp/websrv-XXXXXX";
+  char empty[] = "";
   char* argv[256] = {0};
   char* envp[256] = {0};
-  char* args_copy = 0;
-  char* env_copy = 0;
   FILE* file;
   int fds[2];
   int syncfd[2];
@@ -59,30 +58,25 @@ sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
 
   chmod(filename, 0700);
 
-  if(!(args_copy=strdup(args ? args : "")) ||
-     !(env_copy=strdup(env ? env : ""))) {
-    free(args_copy);
-    free(env_copy);
-    unlink(filename);
-    return -1;
+  if(!args) {
+    args = empty;
   }
-  args_split(args_copy, argv, 256);
-  args_split(env_copy, envp, 256);
+  if(!env) {
+    env = empty;
+  }
+  args_split(args, argv, 256);
+  args_split(env, envp, 256);
   if(!argv[0]) {
     argv[0] = filename;
   }
 
   if(pipe(fds)) {
-    free(args_copy);
-    free(env_copy);
     unlink(filename);
     return -1;
   }
   if(pipe(syncfd)) {
     close(fds[0]);
     close(fds[1]);
-    free(args_copy);
-    free(env_copy);
     unlink(filename);
     return -1;
   }
@@ -111,8 +105,6 @@ sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
     while(read(syncfd[0], &byte, 1) < 0 && errno == EINTR) {}
   }
   close(syncfd[0]);
-  free(args_copy);
-  free(env_copy);
   unlink(filename);
 
   if(pid < 0) {

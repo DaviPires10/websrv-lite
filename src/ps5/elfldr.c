@@ -89,8 +89,7 @@ r_relative(elfldr_ctx_t *ctx, Elf64_Rela* rela) {
   intptr_t* loc;
   intptr_t val;
 
-  if(rela->r_offset > ctx->base_size ||
-     sizeof(*loc) > ctx->base_size - rela->r_offset) {
+  if(!range_in(ctx->base_size, rela->r_offset, sizeof(*loc))) {
     return -1;
   }
 
@@ -98,29 +97,6 @@ r_relative(elfldr_ctx_t *ctx, Elf64_Rela* rela) {
   val = ctx->base_addr + rela->r_addend;
 
   *loc = val;
-
-  return 0;
-}
-
-
-/**
- * Parse a PT_LOAD program header.
- **/
-static int
-data_load(elfldr_ctx_t *ctx, Elf64_Phdr *phdr) {
-  void* data;
-
-  if(!phdr->p_memsz || !phdr->p_filesz) {
-    return 0;
-  }
-
-  if(phdr->p_vaddr > ctx->base_size ||
-     phdr->p_filesz > ctx->base_size - phdr->p_vaddr) {
-    return -1;
-  }
-
-  data = ctx->base_mirror + phdr->p_vaddr;
-  memcpy(data, ctx->elf+phdr->p_offset, phdr->p_filesz);
 
   return 0;
 }
@@ -241,12 +217,11 @@ elfldr_load(pid_t pid, uint8_t *elf, size_t elf_size) {
     return 0;
   }
 
-  // Parse program headers.
-  for(int i=0; i<ehdr->e_phnum && !error; i++) {
-    switch(phdr[i].p_type) {
-    case PT_LOAD:
-      error = data_load(&ctx, &phdr[i]);
-      break;
+  // Copy segment contents already validated above.
+  for(int i=0; i<ehdr->e_phnum; i++) {
+    if(phdr[i].p_type == PT_LOAD && phdr[i].p_filesz) {
+      memcpy(ctx.base_mirror + phdr[i].p_vaddr,
+             ctx.elf + phdr[i].p_offset, phdr[i].p_filesz);
     }
   }
 
@@ -542,9 +517,6 @@ elfldr_call_with_string(pid_t pid, const char* str, int sysno, intptr_t pre) {
   long ret;
   int err = 0;
 
-  if(!str) {
-    str = "";
-  }
   len = strlen(str) + 1;
   if(len > PAGE_SIZE) {
     puts("elfldr_call_with_string: value too long");
@@ -632,40 +604,39 @@ elfldr_set_environ(pid_t pid, char** envp) {
     // copy string
     if(pt_copyin(pid, envp[i], pos, len)) {
       perror("pt_copyin");
-      pt_munmap(pid, envp_addr, size);
-      return -1;
+      goto fail;
     }
 
     // copy pointer to string 
     if(pt_setlong(pid, envp_addr + (i*8), pos)) {
       perror("pt_setlong");
-      pt_munmap(pid, envp_addr, size);
-      return -1;
+      goto fail;
     }
     pos += len;
   }
 
   // null-terminate envp_addr
   if(pt_setlong(pid, envp_addr + (n*8), 0)) {
-      perror("pt_setlong");
-      pt_munmap(pid, envp_addr, size);
-      return -1;
+    perror("pt_setlong");
+    goto fail;
   }
 
   // resolve "environ"
   if(!(environ_addr=pt_resolve(pid, "+2thxYZ4syk"))) {
     perror("pt_resolve");
-    pt_munmap(pid, envp_addr, size);
-    return -1;
+    goto fail;
   }
 
   if(pt_setlong(pid, environ_addr, envp_addr)) {
     perror("pt_setlong");
-    pt_munmap(pid, envp_addr, size);
-    return -1;
+    goto fail;
   }
 
   return 0;
+
+fail:
+  pt_munmap(pid, envp_addr, size);
+  return -1;
 }
 
 

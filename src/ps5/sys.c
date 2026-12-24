@@ -101,9 +101,8 @@ sys_find_pid(const char* name) {
 
 int
 sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
-                   const char* args, const char* env) {
-  char* args_copy = 0;
-  char* env_copy = 0;
+                   char* args, char* env) {
+  char empty[] = "";
   char* argv[255];
   char* envp[255];
   int fds[2];
@@ -113,10 +112,10 @@ sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
     cwd = "/";
   }
   if(!args) {
-    args = "";
+    args = empty;
   }
   if(!env) {
-    env = "";
+    env = empty;
   }
 
   if(pipe(fds) == -1) {
@@ -124,21 +123,10 @@ sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
     return -1;
   }
 
-  if(!(args_copy=strdup(args)) || !(env_copy=strdup(env))) {
-    perror("strdup");
-    free(args_copy);
-    free(env_copy);
-    close(fds[0]);
-    close(fds[1]);
-    return -1;
-  }
-
-  args_split(args_copy, argv, 255);
-  args_split(env_copy, envp, 255);
+  args_split(args, argv, 255);
+  args_split(env, envp, 255);
   pid = elfldr_spawn(cwd, fds[1], elf, elf_size, argv, envp);
 
-  free(args_copy);
-  free(env_copy);
   close(fds[1]);
 
   if(pid < 0) {

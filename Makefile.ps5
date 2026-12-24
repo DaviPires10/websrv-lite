@@ -30,8 +30,8 @@ SRCS := src/main.c src/websrv.c src/args.c
 SRCS += src/ps5/sys.c src/ps5/pt.c src/ps5/elfldr.c
 
 CFLAGS  := -O2 -Wall -Werror -Isrc -DVERSION_TAG=$(VERSION_TAG)
-CFLAGS  += -ffunction-sections -fdata-sections
-LDFLAGS := -Wl,--gc-sections -s
+CFLAGS  += -ffunction-sections -fdata-sections -fno-ident
+LDFLAGS := -Wl,--gc-sections -Wl,--build-id=none -s
 
 LDADD := -lkernel_sys
 

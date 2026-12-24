@@ -113,7 +113,7 @@ respond(int fd, unsigned int status, const char* type,
                "Access-Control-Allow-Origin: *\r\n"
                "Connection: close\r\n"
                "\r\n",
-               status, status_text(status), type ? type : "text/plain", len);
+               status, status_text(status), type, len);
   if(n < 0 || (size_t)n >= sizeof(head)) {
     return -1;
   }
@@ -535,7 +535,6 @@ elfldr_request(int fd, request_t* req) {
   size_t elf_len = 0;
   int pipe = 0;
   int launched;
-  int status;
 
   if(get_boundary(req->content_type, boundary, sizeof(boundary))) {
     return respond(fd, 400, "text/plain", "", 0);
@@ -549,7 +548,7 @@ elfldr_request(int fd, request_t* req) {
   }
 
   launched = sys_launch_payload(cwd ? cwd : "/", (uint8_t*)elf, elf_len,
-                                args ? args : "", env ? env : "");
+                                args, env);
   free(args);
   free(env);
   free(cwd);
@@ -564,9 +563,7 @@ elfldr_request(int fd, request_t* req) {
   }
 
   close(launched);
-  status = respond(fd, 200, "text/plain", "", 0);
-
-  return status;
+  return respond(fd, 200, "text/plain", "", 0);
 }
 
 
