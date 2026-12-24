@@ -22,6 +22,10 @@ args_split(char* args, char* argv[], size_t size) {
   size_t argc = 0;
   char* ptr = args;
 
+  if(!args || !argv || !size) {
+    return 0;
+  }
+
   while(*ptr && argc+1 < size) {
     char* arg;
     char* out;

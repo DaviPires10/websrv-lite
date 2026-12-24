@@ -187,6 +187,9 @@ read_request(int fd, request_t* req, char* header) {
       if(errno == EINTR) {
         continue;
       }
+      if(errno == EAGAIN || errno == EWOULDBLOCK) {
+        return 408;
+      }
       return 400;
     }
     if(n == 0) {
@@ -296,6 +299,9 @@ read_request(int fd, request_t* req, char* header) {
         if(errno == EINTR) {
           continue;
         }
+        if(errno == EAGAIN || errno == EWOULDBLOCK) {
+          return 408;
+        }
         return 400;
       }
       if(n == 0) {
@@ -400,6 +406,10 @@ multipart_fields(request_t* req, const char* boundary, char** args,
   *pipe = 0;
   *elf = 0;
   *elf_len = 0;
+
+  if(!req->body || !req->body_len) {
+    return 0;
+  }
 
   snprintf(delim, sizeof(delim), "--%s", boundary);
   snprintf(sep, sizeof(sep), "\r\n--%s", boundary);

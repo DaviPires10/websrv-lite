@@ -14,7 +14,7 @@ You should have received a copy of the GNU General Public License
 along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
-#include <stdarg.h>
+#include <errno.h>
 #include <string.h>
 #include <stdio.h>
 #include <unistd.h>
@@ -95,17 +95,33 @@ pt_detach(pid_t pid, int sig) {
 }
 
 
+int
+pt_wait(pid_t pid) {
+  int status;
+
+  for(;;) {
+    pid_t ret = waitpid(pid, &status, 0);
+
+    if(ret < 0) {
+      if(errno == EINTR) {
+        continue;
+      }
+      return -1;
+    }
+    if(ret == pid) {
+      return WIFSTOPPED(status) ? 0 : -1;
+    }
+  }
+}
+
+
 static int
 pt_step(int pid) {
   if(sys_ptrace(PT_STEP, pid, (caddr_t)1, 0)) {
     return -1;
   }
 
-  if(waitpid(pid, 0, 0) < 0) {
-    return -1;
-  }
-
-  return 0;
+  return pt_wait(pid);
 }
 
 
@@ -192,10 +208,10 @@ pt_step_until_return(pid_t pid, struct reg* jmp_reg,
 
 
 long
-pt_call(pid_t pid, intptr_t addr, ...) {
+pt_call(pid_t pid, intptr_t addr, int64_t a0, int64_t a1, int64_t a2,
+	int64_t a3, int64_t a4, int64_t a5) {
   struct reg jmp_reg;
   struct reg bak_reg;
-  va_list ap;
 
   if(pt_getregs(pid, &bak_reg)) {
     return -1;
@@ -203,26 +219,23 @@ pt_call(pid_t pid, intptr_t addr, ...) {
 
   memcpy(&jmp_reg, &bak_reg, sizeof(jmp_reg));
   jmp_reg.r_rip = addr;
-
-  va_start(ap, addr);
-  jmp_reg.r_rdi = va_arg(ap, int64_t);
-  jmp_reg.r_rsi = va_arg(ap, int64_t);
-  jmp_reg.r_rdx = va_arg(ap, int64_t);
-  jmp_reg.r_rcx = va_arg(ap, int64_t);
-  jmp_reg.r_r8  = va_arg(ap, int64_t);
-  jmp_reg.r_r9  = va_arg(ap, int64_t);
-  va_end(ap);
+  jmp_reg.r_rdi = a0;
+  jmp_reg.r_rsi = a1;
+  jmp_reg.r_rdx = a2;
+  jmp_reg.r_rcx = a3;
+  jmp_reg.r_r8  = a4;
+  jmp_reg.r_r9  = a5;
 
   return pt_step_until_return(pid, &jmp_reg, &bak_reg);
 }
 
 
 long
-pt_syscall(pid_t pid, int sysno, ...) {
+pt_syscall(pid_t pid, int sysno, int64_t a0, int64_t a1, int64_t a2,
+	   int64_t a3, int64_t a4, int64_t a5) {
   intptr_t addr = pt_resolve(pid, "HoLVWNanBBc");
   struct reg jmp_reg;
   struct reg bak_reg;
-  va_list ap;
 
   if(!addr) {
     return -1;
@@ -237,15 +250,12 @@ pt_syscall(pid_t pid, int sysno, ...) {
   memcpy(&jmp_reg, &bak_reg, sizeof(jmp_reg));
   jmp_reg.r_rip = addr;
   jmp_reg.r_rax = sysno;
-
-  va_start(ap, sysno);
-  jmp_reg.r_rdi = va_arg(ap, int64_t);
-  jmp_reg.r_rsi = va_arg(ap, int64_t);
-  jmp_reg.r_rdx = va_arg(ap, int64_t);
-  jmp_reg.r_r10 = va_arg(ap, int64_t);
-  jmp_reg.r_r8  = va_arg(ap, int64_t);
-  jmp_reg.r_r9  = va_arg(ap, int64_t);
-  va_end(ap);
+  jmp_reg.r_rdi = a0;
+  jmp_reg.r_rsi = a1;
+  jmp_reg.r_rdx = a2;
+  jmp_reg.r_r10 = a3;
+  jmp_reg.r_r8  = a4;
+  jmp_reg.r_r9  = a5;
 
   return pt_step_until_return(pid, &jmp_reg, &bak_reg);
 }
@@ -260,25 +270,25 @@ pt_mmap(pid_t pid, intptr_t addr, size_t len, int prot, int flags,
 
 int
 pt_msync(pid_t pid, intptr_t addr, size_t len, int flags) {
-  return (int)pt_syscall(pid, SYS_msync, addr, len, flags);
+  return (int)pt_syscall(pid, SYS_msync, addr, len, flags, 0, 0, 0);
 }
 
 
 int
 pt_munmap(pid_t pid, intptr_t addr, size_t len) {
-  return (int)pt_syscall(pid, SYS_munmap, addr, len);
+  return (int)pt_syscall(pid, SYS_munmap, addr, len, 0, 0, 0, 0);
 }
 
 
 int
 pt_mprotect(pid_t pid, intptr_t addr, size_t len, int prot) {
-  return (int)pt_syscall(pid, SYS_mprotect, addr, len, prot);
+  return (int)pt_syscall(pid, SYS_mprotect, addr, len, prot, 0, 0, 0);
 }
 
 
 int
 pt_socket(pid_t pid, int domain, int type, int protocol) {
-  return (int)pt_syscall(pid, SYS_socket, domain, type, protocol);
+  return (int)pt_syscall(pid, SYS_socket, domain, type, protocol, 0, 0, 0);
 }
 
 
@@ -291,33 +301,33 @@ pt_setsockopt(pid_t pid, int fd, int level, int optname, intptr_t optval,
 
 int
 pt_close(pid_t pid, int fd) {
-  return (int)pt_syscall(pid, SYS_close, fd);
+  return (int)pt_syscall(pid, SYS_close, fd, 0, 0, 0, 0, 0);
 }
 
 
 int
 pt_dup2(pid_t pid, int oldfd, int newfd) {
-  return (int)pt_syscall(pid, SYS_dup2, oldfd, newfd);
+  return (int)pt_syscall(pid, SYS_dup2, oldfd, newfd, 0, 0, 0, 0);
 }
 
 
 int
 pt_rdup(pid_t pid, pid_t other_pid, int fd) {
-  return (int)pt_syscall(pid, 0x25b, other_pid, fd);
+  return (int)pt_syscall(pid, 0x25b, other_pid, fd, 0, 0, 0, 0);
 }
 
 
 int
 pt_pipe(pid_t pid, intptr_t pipefd) {
   intptr_t faddr = pt_resolve(pid, "-Jp7F+pXxNg");
-  return (int)pt_call(pid, faddr, pipefd);
+  return (int)pt_call(pid, faddr, pipefd, 0, 0, 0, 0, 0);
 }
 
 
 void
 pt_perror(pid_t pid, const char *s) {
   intptr_t faddr = pt_resolve(pid, "9BcDykPmo1I");
-  intptr_t addr = pt_call(pid, faddr);
+  intptr_t addr = pt_call(pid, faddr, 0, 0, 0, 0, 0, 0);
   int err = pt_getint(pid, addr);
   char buf[255];
 

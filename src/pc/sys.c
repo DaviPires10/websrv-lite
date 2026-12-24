@@ -27,6 +27,18 @@ along with this program; see the file COPYING. If not, see
 #include "sys.h"
 
 
+static void
+child_fail(int fd) {
+  const char byte = 1;
+  ssize_t n;
+
+  do {
+    n = write(fd, &byte, 1);
+  } while(n < 0 && errno == EINTR);
+  _exit(127);
+}
+
+
 int
 sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
                    char* args, char* env) {
@@ -38,6 +50,7 @@ sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
   int fds[2];
   int syncfd[2];
   int fd;
+  int failed = 0;
   pid_t pid;
 
   if((fd=mkstemp(filename)) < 0) {
@@ -88,26 +101,37 @@ sys_launch_payload(const char* cwd, uint8_t* elf, size_t elf_size,
   if((pid=fork()) == 0) {
     close(fds[0]);
     close(syncfd[0]);
-    dup2(fds[1], STDOUT_FILENO);
-    dup2(fds[1], STDERR_FILENO);
-    close(fds[1]);
+    if(dup2(fds[1], STDOUT_FILENO) < 0 ||
+       dup2(fds[1], STDERR_FILENO) < 0) {
+      child_fail(syncfd[1]);
+    }
+    if(fds[1] != STDOUT_FILENO && fds[1] != STDERR_FILENO) {
+      close(fds[1]);
+    }
     if(cwd && chdir(cwd)) {
-      _exit(127);
+      child_fail(syncfd[1]);
     }
     execve(filename, argv, envp);
-    _exit(127);
+    child_fail(syncfd[1]);
   }
 
   close(fds[1]);
   close(syncfd[1]);
   if(pid > 0) {
     char byte;
-    while(read(syncfd[0], &byte, 1) < 0 && errno == EINTR) {}
+    ssize_t n;
+
+    do {
+      n = read(syncfd[0], &byte, 1);
+    } while(n < 0 && errno == EINTR);
+    if(n != 0) {
+      failed = 1;
+    }
   }
   close(syncfd[0]);
   unlink(filename);
 
-  if(pid < 0) {
+  if(pid < 0 || failed) {
     close(fds[0]);
     return -1;
   }

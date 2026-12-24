@@ -15,6 +15,7 @@ along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
 #include <elf.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <signal.h>
@@ -204,8 +205,8 @@ elfldr_load(pid_t pid, uint8_t *elf, size_t elf_size) {
     return 0;
   }
 
-  if(!(ctx.base_mirror=malloc(ctx.base_size))) {
-    perror("malloc");
+  if(!(ctx.base_mirror=calloc(1, ctx.base_size))) {
+    perror("calloc");
     return 0;
   }
 
@@ -457,7 +458,10 @@ elfldr_prepare_exec(pid_t pid, uint8_t *elf, size_t elf_size) {
     return -1;
   }
 
-  pt_setlong(pid, r.r_rsp-8, r.r_rip);
+  if(pt_setlong(pid, r.r_rsp-8, r.r_rip)) {
+    perror("pt_setlong");
+    return -1;
+  }
   r.r_rsp -= 8;
   r.r_rip = entry;
   r.r_rdi = args;
@@ -477,8 +481,13 @@ elfldr_set_heap_size(pid_t pid) {
   intptr_t sceLibcParam;
   intptr_t sceProcParam;
   intptr_t Need_sceLibc;
+  intptr_t faddr;
 
-  if(!(sceProcParam=pt_call(pid, pt_resolve(pid, "959qrazPIrg")))) {
+  if(!(faddr=pt_resolve(pid, "959qrazPIrg"))) {
+    puts("pt_resolve failed");
+    return -1;
+  }
+  if(!(sceProcParam=pt_call(pid, faddr, 0, 0, 0, 0, 0, 0))) {
     pt_perror(pid, "pt_sceKernelGetProcParam");
     return -1;
   }
@@ -534,9 +543,9 @@ elfldr_call_with_string(pid_t pid, const char* str, int sysno, intptr_t pre) {
     err = -1;
   } else {
     if(sysno == SYS_chdir) {
-      ret = pt_syscall(pid, sysno, buf);
+      ret = pt_syscall(pid, sysno, buf, 0, 0, 0, 0, 0);
     } else {
-      ret = pt_syscall(pid, sysno, pre, buf);
+      ret = pt_syscall(pid, sysno, pre, buf, 0, 0, 0, 0);
     }
     if(ret < 0) {
       pt_perror(pid, sysno == SYS_chdir ? "chdir" : "thr_set_name");
@@ -562,7 +571,7 @@ elfldr_set_procname(pid_t pid, const char* name) {
   char procname[32]; /* SYS_thr_set_name accepts at most 31 bytes */
   size_t len;
 
-  if(!name) {
+  if(!name || !*name) {
     name = "payload";
   }
   len = strlen(name);
@@ -703,6 +712,7 @@ elfldr_exec(pid_t pid, uint8_t* elf, size_t elf_size) {
 
   if(elfldr_prepare_exec(pid, elf, elf_size)) {
     puts("elfldr_prepare_exec failed");
+    kernel_set_ucred_caps(pid, orgcaps);
     return -1;
   }
 
@@ -761,8 +771,19 @@ elfldr_rfork_entry(void* ctx) {
 
 static int
 elfldr_abort(pid_t pid) {
-  pt_detach(pid, SIGKILL);
+  if(pt_detach(pid, SIGKILL)) {
+    kill(pid, SIGKILL);
+  }
   return -1;
+}
+
+
+static void
+elfldr_reap(pid_t pid) {
+  int status;
+
+  while(waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
 }
 
 
@@ -803,14 +824,16 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, size_t elf_size,
   if(kevent(kq, &evt, 1, &evt, 1, 0) < 0) {
     perror("kevent");
     kill(pid, SIGKILL);
+    elfldr_reap(pid);
     free(stack);
     close(kq);
     return -1;
   }
 
-  if(waitpid(pid, 0, 0) < 0) {
+  if(pt_wait(pid)) {
     perror("waitpid");
     kill(pid, SIGKILL);
+    elfldr_reap(pid);
     free(stack);
     close(kq);
     return -1;
@@ -827,7 +850,7 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, size_t elf_size,
   // The proc is now in the STOP state, with the instruction pointer pointing
   // at the libkernel entry. Let the kernel assign process parameters accessed
   // via sceKernelGetProcParam()
-  if(pt_syscall(pid, 599)) {
+  if(pt_syscall(pid, 599, 0, 0, 0, 0, 0, 0)) {
     puts("sys_dynlib_process_needed_and_relocate failed");
     return elfldr_abort(pid);
   }
@@ -864,7 +887,7 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, size_t elf_size,
     perror("pt_continue");
     return elfldr_abort(pid);
   }
-  if(waitpid(pid, 0, 0) == -1) {
+  if(pt_wait(pid)) {
     perror("waitpid");
     return elfldr_abort(pid);
   }
@@ -873,7 +896,7 @@ elfldr_spawn(const char* cwd, int stdio, uint8_t* elf, size_t elf_size,
     return elfldr_abort(pid);
   }
 
-  if(elfldr_set_procname(pid, argv[0])) {
+  if(elfldr_set_procname(pid, argv ? argv[0] : 0)) {
     puts("elfldr_set_procname failed");
     return elfldr_abort(pid);
   }

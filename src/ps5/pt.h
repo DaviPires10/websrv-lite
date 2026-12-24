@@ -22,6 +22,7 @@ along with this program; see the file COPYING. If not, see
 
 int pt_detach(pid_t pid, int sig);
 int pt_continue(pid_t pid, int sig);
+int pt_wait(pid_t pid);
 
 int pt_getregs(pid_t pid, struct reg *r);
 int pt_setregs(pid_t pid, const struct reg *r);
@@ -33,8 +34,10 @@ int pt_setlong(pid_t pid, intptr_t addr, long val);
 
 int pt_getint(pid_t pid, intptr_t addr);
 
-long pt_call(pid_t pid, intptr_t addr, ...);
-long pt_syscall(pid_t pid, int sysno, ...);
+long pt_call(pid_t pid, intptr_t addr, int64_t a0, int64_t a1, int64_t a2,
+             int64_t a3, int64_t a4, int64_t a5);
+long pt_syscall(pid_t pid, int sysno, int64_t a0, int64_t a1, int64_t a2,
+                int64_t a3, int64_t a4, int64_t a5);
 intptr_t pt_resolve(pid_t pid, const char* nid);
 
 intptr_t pt_mmap(pid_t pid, intptr_t addr, size_t len, int prot, int flags,
